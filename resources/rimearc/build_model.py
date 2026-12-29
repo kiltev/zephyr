@@ -1,0 +1,176 @@
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageEnhance
+from scipy import ndimage
+from scipy.spatial import ConvexHull, Delaunay
+
+HERE = Path(__file__).resolve().parent
+ART = HERE.parents[1] / "solo_item" / "icon.png"
+OPAQUE_ALPHA = 250
+WINGSPAN = 1.5
+HALF_THICKNESS = 0.13
+HITBOX_HALF_THICKNESS = 0.1
+OUTLINE_TOLERANCE_PIXELS = 2.5
+OUTLINE_STEP_PIXELS = 22
+FACET_SPACING_PIXELS = 34
+FACET_EDGE_CLEARANCE_PIXELS = 13
+RIDGE_SHARPNESS = 0.7
+HEIGHT_VARIATION = 0.22
+TEXTURE_SIZE = 1024
+TEXTURE_CONTRAST = 1.35
+TEXTURE_SATURATION = 1.25
+RANDOM_SEED = 7
+CANDIDATE_POINTS = 6000
+NEIGHBORS_CLOCKWISE = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)]
+
+
+def blade_mask(art):
+    labels, _ = ndimage.label(np.asarray(art)[:, :, 3] >= OPAQUE_ALPHA)
+    largest = np.argmax(np.bincount(labels.ravel())[1:]) + 1
+    return ndimage.binary_fill_holes(labels == largest)
+
+
+def next_boundary_pixel(mask, pixel, heading):
+    for turn in range(len(NEIGHBORS_CLOCKWISE)):
+        direction = (heading + 6 + turn) % len(NEIGHBORS_CLOCKWISE)
+        step = NEIGHBORS_CLOCKWISE[direction]
+        candidate = (pixel[0] + step[0], pixel[1] + step[1])
+        if mask[candidate]:
+            return candidate, direction
+    raise ValueError("isolated pixel")
+
+
+def trace_outline(mask):
+    padded = np.pad(mask, 1)
+    start = tuple(np.argwhere(padded)[0])
+    pixel, heading = next_boundary_pixel(padded, start, 0)
+    outline = [start]
+    while pixel != start:
+        outline.append(pixel)
+        pixel, heading = next_boundary_pixel(padded, pixel, heading)
+    return np.array(outline, dtype=float)[:, ::-1] - 1
+
+
+def simplify(points, tolerance):
+    chord = points[-1] - points[0]
+    offsets = points - points[0]
+    distances = np.abs(chord[0] * offsets[:, 1] - chord[1] * offsets[:, 0]) / max(np.hypot(*chord), 1e-9)
+    farthest = int(np.argmax(distances))
+    if distances[farthest] <= tolerance:
+        return points[[0, -1]]
+    left = simplify(points[: farthest + 1], tolerance)
+    return np.vstack([left[:-1], simplify(points[farthest:], tolerance)])
+
+
+def simplify_loop(outline):
+    opposite = int(np.argmax(np.hypot(*(outline - outline[0]).T)))
+    first_half = simplify(outline[: opposite + 1], OUTLINE_TOLERANCE_PIXELS)
+    second_half = simplify(np.vstack([outline[opposite:], outline[:1]]), OUTLINE_TOLERANCE_PIXELS)
+    return np.vstack([first_half[:-1], second_half[:-1]])
+
+
+def subdivide(corners):
+    points = []
+    for start, end in zip(corners, np.roll(corners, -1, axis=0)):
+        pieces = max(1, round(np.hypot(*(end - start)) / OUTLINE_STEP_PIXELS))
+        points.extend(start + (end - start) * piece / pieces for piece in range(pieces))
+    return np.array(points)
+
+
+def sample(field, points):
+    return ndimage.map_coordinates(field, points.T[::-1], order=1, mode="nearest")
+
+
+def facet_points(depth, random):
+    height, width = depth.shape
+    chosen = []
+    for candidate in random.uniform((0, 0), (width, height), (CANDIDATE_POINTS, 2)):
+        is_inside = sample(depth, candidate[None])[0] > FACET_EDGE_CLEARANCE_PIXELS
+        if is_inside and all(np.hypot(*(candidate - other)) > FACET_SPACING_PIXELS for other in chosen):
+            chosen.append(candidate)
+    return np.array(chosen)
+
+
+def triangulate(points, mask):
+    triangles = Delaunay(points).simplices
+    centers = points[triangles].mean(axis=1)
+    inside = sample(mask.astype(float), centers) > 0.5
+    return triangles[inside]
+
+
+def ridge_heights(depth, points, outline_count, random):
+    heights = (sample(depth, points) / depth.max()) ** RIDGE_SHARPNESS * HALF_THICKNESS
+    heights *= random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, len(points))
+    heights[:outline_count] = 0
+    return heights
+
+
+def to_model_space(points, mask):
+    center_of_mass = np.array(ndimage.center_of_mass(mask))[::-1]
+    scale = WINGSPAN / np.ptp(points, axis=0).max()
+    offsets = (points - center_of_mass) * scale
+    return np.column_stack([offsets[:, 0], -offsets[:, 1]])
+
+
+def face_outward(corners, center):
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    is_inverted = np.einsum("ij,ij->i", normals, corners.mean(axis=1) - center) < 0
+    order = np.where(is_inverted[:, None], [0, 2, 1], [0, 1, 2])
+    normals[is_inverted] *= -1
+    return order, normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+
+
+def flat_shaded_obj(faces, texture_coordinates, center):
+    order, normals = face_outward(faces, center)
+    lines = []
+    for index, corners in enumerate(faces):
+        lines += ["v %.5f %.5f %.5f" % tuple(corners[corner]) for corner in order[index]]
+        lines += ["vt %.5f %.5f" % tuple(texture_coordinates[index][corner]) for corner in order[index]]
+        lines.append("vn %.5f %.5f %.5f" % tuple(normals[index]))
+        first = index * 3 + 1
+        lines.append("f " + " ".join(f"{first + corner}/{first + corner}/{index + 1}" for corner in range(3)))
+    return "\n".join(lines) + "\n"
+
+
+def blade_obj(points, triangles, heights, footprint, image_size):
+    texture = np.column_stack([points[:, 0] / image_size[0], 1 - points[:, 1] / image_size[1]])
+    sides = []
+    for side, side_heights in zip((1, -1), heights):
+        vertices = np.column_stack([footprint[:, 0], side * side_heights, footprint[:, 1]])
+        sides.append(vertices[triangles])
+    faces = np.vstack(sides)
+    above_or_below = faces.mean(axis=1) * [1, 0, 1]
+    return flat_shaded_obj(faces, np.vstack([texture[triangles]] * 2), above_or_below)
+
+
+def hitbox_obj(footprint):
+    corners = footprint[ConvexHull(footprint).vertices]
+    slab = np.vstack([np.insert(corners, 1, height, axis=1) for height in (-HITBOX_HALF_THICKNESS, HITBOX_HALF_THICKNESS)])
+    faces = slab[ConvexHull(slab).simplices]
+    return flat_shaded_obj(faces, np.zeros((len(faces), 3, 2)), slab.mean(axis=0))
+
+
+def ice_texture(art, mask):
+    nearest = ndimage.distance_transform_edt(~mask, return_distances=False, return_indices=True)
+    colors = Image.fromarray(np.asarray(art)[:, :, :3][tuple(nearest)])
+    vivid = ImageEnhance.Color(ImageEnhance.Contrast(colors).enhance(TEXTURE_CONTRAST)).enhance(TEXTURE_SATURATION)
+    return vivid.resize((TEXTURE_SIZE, TEXTURE_SIZE), Image.LANCZOS)
+
+
+def build():
+    random = np.random.default_rng(RANDOM_SEED)
+    art = Image.open(ART).convert("RGBA")
+    mask = blade_mask(art)
+    depth = ndimage.distance_transform_edt(mask)
+    outline = subdivide(simplify_loop(trace_outline(mask)))
+    points = np.vstack([outline, facet_points(depth, random)])
+    heights = [ridge_heights(depth, points, len(outline), random) for _ in range(2)]
+    footprint = to_model_space(points, mask)
+    (HERE / "model.obj").write_text(blade_obj(points, triangulate(points, mask), heights, footprint, art.size))
+    (HERE / "hitbox.obj").write_text(hitbox_obj(footprint))
+    ice_texture(art, mask).save(HERE / "texture.png", optimize=True)
+
+
+if __name__ == "__main__":
+    build()

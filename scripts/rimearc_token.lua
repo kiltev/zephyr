@@ -1,0 +1,271 @@
+local FIGURE_TAGS = { "Character", "Enemy", "Summon" }
+local HEX_REACH = 0.6
+local GAP_ABOVE_FIGURE = 0.35
+local GAP_ABOVE_SURFACE = 0.2
+local SURFACE_SEARCH_LIFT = 0.3
+local SURFACE_SEARCH_DEPTH = 50
+local RAY_CAST = 1
+local SCAN_SECONDS = 0.2
+local GLIDE_RATE = 9
+local SETTLED_DISTANCE = 0.004
+local DRIFT_SPEED = 0.001
+
+local SPIN_SECONDS = 2.6
+local SPIN_DEGREES = 1080
+local FULL_TURN = 2 * math.pi
+
+local BLADE_TIPS = {
+  { radius = 0.97, angle = math.rad(166), width = 0.05 },
+  { radius = 0.77, angle = math.rad(-60), width = 0.04 },
+  { radius = 0.62, angle = math.rad(-27), width = 0.03 },
+}
+local TRAIL_SECONDS = 0.16
+local TRAIL_LAYERS = 3
+local TRAIL_POINTS = 10
+
+local FLAKE_COUNT = 40
+local FLAKE_LIFE = 1.1
+local FLAKE_SIZE = 0.05
+local FLAKE_SIZE_VARIATION = 0.035
+local FLAKE_THICKNESS = 0.012
+local FLAKE_ARMS = 3
+local FLAKE_FLIGHT = 0.75
+local FLAKE_RISE = 0.45
+local FLAKE_FALL = 1.1
+local FLAKE_TUMBLE = 3
+local GOLDEN_ANGLE = 2.4
+
+local RING_SECONDS = 0.7
+local RING_POINTS = 36
+local RING_START_RADIUS = 0.35
+local RING_GROWTH = 1.0
+local RING_THICKNESS = 0.025
+local RING_SPIKES = 12
+local RING_SPIKE_DEPTH = 0.06
+
+local WISP_COUNT = 9
+local WISP_LIFE = 1.2
+local WISP_POINTS = 14
+local WISP_LENGTH = 1.5
+local WISP_TURN = 5
+local WISP_THICKNESS = 0.018
+local WISP_LOWEST = -0.45
+local WISP_HEIGHT_STEP = 0.1
+
+local WHITE = { 0.94, 1, 1 }
+local ICE = { 0.55, 0.9, 1 }
+local DEEP_ICE = { 0.25, 0.66, 1 }
+local FROST_COLORS = { WHITE, ICE, DEEP_ICE }
+
+local restingHeight = nil
+local nextScanTime = 0
+local spin = nil
+
+local function isUnder(bounds, position)
+  local reachX = math.max(HEX_REACH, bounds.size.x / 2)
+  local reachZ = math.max(HEX_REACH, bounds.size.z / 2)
+  return math.abs(bounds.center.x - position.x) <= reachX and math.abs(bounds.center.z - position.z) <= reachZ
+end
+
+local function figureTop(figure, position)
+  if figure.held_by_color then return nil end
+  local bounds = figure.getBounds()
+  return isUnder(bounds, position) and bounds.center.y + bounds.size.y / 2 or nil
+end
+
+local function highestFigureTop(position)
+  local highest = nil
+  for _, tag in ipairs(FIGURE_TAGS) do
+    for _, figure in ipairs(getObjectsWithTag(tag)) do
+      local top = figureTop(figure, position)
+      if top and top > (highest or -math.huge) then highest = top end
+    end
+  end
+  return highest
+end
+
+local function isFigure(object)
+  for _, tag in ipairs(FIGURE_TAGS) do
+    if object.hasTag(tag) then return true end
+  end
+  return false
+end
+
+local function surfaceHeight(position)
+  local hits = Physics.cast({
+    type = RAY_CAST,
+    origin = { position.x, position.y + SURFACE_SEARCH_LIFT, position.z },
+    direction = { 0, -1, 0 },
+    max_distance = SURFACE_SEARCH_DEPTH,
+  })
+  for _, hit in ipairs(hits) do
+    local object = hit.hit_object
+    if object ~= self and not object.held_by_color and not isFigure(object) then return hit.point.y end
+  end
+  return position.y - GAP_ABOVE_SURFACE
+end
+
+local function findRestingHeight(position)
+  local top = highestFigureTop(position)
+  if top then return top + GAP_ABOVE_FIGURE end
+  return surfaceHeight(position) + GAP_ABOVE_SURFACE
+end
+
+local function stopDrifting()
+  if self.getVelocity():magnitude() > DRIFT_SPEED then self.setVelocity({ 0, 0, 0 }) end
+  if self.getAngularVelocity():magnitude() > DRIFT_SPEED then self.setAngularVelocity({ 0, 0, 0 }) end
+end
+
+local function hover()
+  local position = self.getPosition()
+  if Time.time >= nextScanTime then
+    nextScanTime = Time.time + SCAN_SECONDS
+    restingHeight = findRestingHeight(position)
+  end
+  stopDrifting()
+  local distance = restingHeight - position.y
+  if math.abs(distance) < SETTLED_DISTANCE then return end
+  position.y = position.y + distance * math.min(1, GLIDE_RATE * Time.delta_time)
+  self.setPosition(position)
+end
+
+local function around(radius, angle, height)
+  return { radius * math.cos(angle), height, radius * math.sin(angle) }
+end
+
+local function curve(pointCount, pointAt)
+  local points = {}
+  for step = 0, pointCount do
+    points[step + 1] = pointAt(step / pointCount)
+  end
+  return points
+end
+
+local function addLine(lines, points, color, thickness)
+  lines[#lines + 1] = { points = points, color = color, thickness = thickness, rotation = { 0, 0, 0 } }
+end
+
+local function addTrails(lines, turnRate)
+  local sweep = turnRate * TRAIL_SECONDS
+  local strength = math.min(1, sweep)
+  for _, tip in ipairs(BLADE_TIPS) do
+    for layer = 1, TRAIL_LAYERS do
+      local length = sweep * layer / TRAIL_LAYERS
+      local points = curve(TRAIL_POINTS, function(fraction)
+        return around(tip.radius - 0.05 * layer * fraction, tip.angle + length * fraction, 0)
+      end)
+      addLine(lines, points, FROST_COLORS[layer], tip.width * strength / layer)
+    end
+  end
+end
+
+local function addSnowflake(lines, center, size, tumble, color)
+  for arm = 1, FLAKE_ARMS do
+    local angle = tumble + arm * math.pi / FLAKE_ARMS
+    local offsetX, offsetZ = size * math.cos(angle), size * math.sin(angle)
+    addLine(lines, {
+      { center[1] - offsetX, center[2], center[3] - offsetZ },
+      { center[1] + offsetX, center[2], center[3] + offsetZ },
+    }, color, FLAKE_THICKNESS)
+  end
+end
+
+local function addFlake(lines, index, elapsed, turned)
+  local age = (elapsed - index * (SPIN_SECONDS - FLAKE_LIFE) / FLAKE_COUNT) / FLAKE_LIFE
+  if age <= 0 or age >= 1 then return end
+  local radius = 0.6 + 0.35 * math.sin(index) + FLAKE_FLIGHT * age
+  local angle = index * GOLDEN_ANGLE - age + turned
+  local height = FLAKE_RISE * age * (1 + math.cos(index)) - FLAKE_FALL * age * age * 0.5
+  local size = (FLAKE_SIZE + FLAKE_SIZE_VARIATION * math.sin(index * index)) * math.sin(math.pi * age)
+  addSnowflake(lines, around(radius, angle, height), size, angle + FLAKE_TUMBLE * age, FROST_COLORS[index % #FROST_COLORS + 1])
+end
+
+local function addWisp(lines, index, elapsed, turned)
+  local age = (elapsed - index * (SPIN_SECONDS - WISP_LIFE) / WISP_COUNT) / WISP_LIFE
+  if age <= 0 or age >= 1 then return end
+  local head = index * GOLDEN_ANGLE - WISP_TURN * age + turned
+  local radius = 0.65 + 0.5 * age + 0.12 * math.cos(index)
+  local height = WISP_LOWEST + WISP_HEIGHT_STEP * index
+  local points = curve(WISP_POINTS, function(fraction)
+    return around(radius - 0.2 * fraction, head + WISP_LENGTH * fraction, height - 0.12 * fraction)
+  end)
+  addLine(lines, points, FROST_COLORS[index % #FROST_COLORS + 1], WISP_THICKNESS * math.sin(math.pi * age))
+end
+
+local function addFrostRing(lines, elapsed, turned)
+  local age = elapsed / RING_SECONDS
+  if age >= 1 then return end
+  local radius = RING_START_RADIUS + RING_GROWTH * (1 - (1 - age) ^ 2)
+  local points = curve(RING_POINTS, function(fraction)
+    local angle = fraction * FULL_TURN
+    return around(radius + RING_SPIKE_DEPTH * math.sin(RING_SPIKES * angle), angle + turned, 0)
+  end)
+  addLine(lines, points, ICE, RING_THICKNESS * (1 - age))
+end
+
+local function drawFrost(elapsed, turned, turnRate)
+  local lines = {}
+  addTrails(lines, turnRate)
+  addFrostRing(lines, elapsed, turned)
+  for index = 1, FLAKE_COUNT do
+    addFlake(lines, index, elapsed, turned)
+  end
+  for index = 1, WISP_COUNT do
+    addWisp(lines, index, elapsed, turned)
+  end
+  self.setVectorLines(lines)
+end
+
+local function stopSpin()
+  if not spin then return end
+  self.setRotation({ 0, spin.heading, 0 })
+  self.setVectorLines({})
+  spin = nil
+end
+
+local function startSpin()
+  stopSpin()
+  spin = { startTime = Time.time, heading = self.getRotation().y }
+end
+
+local function animateSpin()
+  local elapsed = Time.time - spin.startTime
+  if elapsed >= SPIN_SECONDS then
+    stopSpin()
+    return
+  end
+  local remaining = 1 - elapsed / SPIN_SECONDS
+  local turnedDegrees = SPIN_DEGREES * (1 - remaining ^ 2)
+  local turnRate = math.rad(2 * SPIN_DEGREES * remaining / SPIN_SECONDS)
+  self.setRotation({ 0, spin.heading + turnedDegrees, 0 })
+  drawFrost(elapsed, math.rad(turnedDegrees), turnRate)
+end
+
+local function passThroughObjects()
+  self.getComponent("MeshCollider").set("isTrigger", true)
+end
+
+function onUpdate()
+  if self.held_by_color or self.getLock() or self.isSmoothMoving() then return end
+  hover()
+  if spin then animateSpin() end
+end
+
+function onPickUp()
+  stopSpin()
+end
+
+function onDrop()
+  nextScanTime = 0
+  startSpin()
+end
+
+local function hasLoaded()
+  return not self.spawning and not self.loading_custom
+end
+
+function onLoad()
+  self.use_gravity = false
+  Wait.condition(passThroughObjects, hasLoaded)
+  self.addContextMenuItem("Frost spin", startSpin)
+end
