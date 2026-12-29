@@ -1,7 +1,7 @@
 local FIGURE_TAGS = { "Character", "Enemy", "Summon" }
 local HEX_REACH = 0.6
-local GAP_ABOVE_FIGURE = 0.35
-local GAP_ABOVE_SURFACE = 0.2
+local GAP_ABOVE_FIGURE = 0.42
+local GAP_ABOVE_SURFACE = 0.32
 local SURFACE_SEARCH_LIFT = 0.3
 local SURFACE_SEARCH_DEPTH = 50
 local RAY_CAST = 1
@@ -15,9 +15,9 @@ local SPIN_DEGREES = 1080
 local FULL_TURN = 2 * math.pi
 
 local BLADE_TIPS = {
-  { radius = 0.97, angle = math.rad(166), width = 0.05 },
-  { radius = 0.77, angle = math.rad(-60), width = 0.04 },
-  { radius = 0.62, angle = math.rad(-27), width = 0.03 },
+  { radius = 0.86, angle = math.rad(85), width = 0.05 },
+  { radius = 0.86, angle = math.rad(-94), width = 0.05 },
+  { radius = 0.81, angle = math.rad(117), width = 0.04 },
 }
 local TRAIL_SECONDS = 0.16
 local TRAIL_LAYERS = 3
@@ -51,6 +51,9 @@ local WISP_TURN = 5
 local WISP_THICKNESS = 0.018
 local WISP_LOWEST = -0.45
 local WISP_HEIGHT_STEP = 0.1
+
+local CALM_FOG_RATE = 9
+local SPIN_FOG_RATE = 34
 
 local WHITE = { 0.94, 1, 1 }
 local ICE = { 0.55, 0.9, 1 }
@@ -216,15 +219,23 @@ local function drawFrost(elapsed, turned, turnRate)
   self.setVectorLines(lines)
 end
 
+local function setFogRate(particlesPerSecond)
+  for _, component in ipairs(self.getComponentsInChildren()) do
+    if component.name == "ParticleSystem" then component.set("emissionRate", particlesPerSecond) end
+  end
+end
+
 local function stopSpin()
   if not spin then return end
   self.setRotation({ 0, spin.heading, 0 })
   self.setVectorLines({})
+  setFogRate(CALM_FOG_RATE)
   spin = nil
 end
 
 local function startSpin()
   stopSpin()
+  setFogRate(SPIN_FOG_RATE)
   spin = { startTime = Time.time, heading = self.getRotation().y }
 end
 

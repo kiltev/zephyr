@@ -3,14 +3,21 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageEnhance
 from scipy import ndimage
-from scipy.spatial import ConvexHull, Delaunay
+from scipy.interpolate import splev, splprep
+from scipy.spatial import ConvexHull, Delaunay, cKDTree
 
 HERE = Path(__file__).resolve().parent
 ART = HERE.parents[1] / "solo_item" / "icon.png"
 OPAQUE_ALPHA = 250
-WINGSPAN = 1.5
-HALF_THICKNESS = 0.13
-HITBOX_HALF_THICKNESS = 0.1
+SPIN_DIAMETER = 1.72
+HALF_THICKNESS = 0.23
+HITBOX_HALF_THICKNESS = 0.18
+SPINE_PIXELS = [(132, 735), (150, 620), (190, 510), (255, 400), (340, 320), (450, 265), (580, 250), (690, 262), (805, 275)]
+SPINE_SAMPLES = 2000
+BEND_DEGREES = 135
+ELBOW_SHARE = 0.55
+BLADE_WIDENING = 1.3
+CIRCLE_ITERATIONS = 5000
 OUTLINE_TOLERANCE_PIXELS = 2.5
 OUTLINE_STEP_PIXELS = 22
 FACET_SPACING_PIXELS = 34
@@ -106,11 +113,55 @@ def ridge_heights(depth, points, outline_count, random):
     return heights
 
 
-def to_model_space(points, mask):
-    center_of_mass = np.array(ndimage.center_of_mass(mask))[::-1]
-    scale = WINGSPAN / np.ptp(points, axis=0).max()
-    offsets = (points - center_of_mass) * scale
-    return np.column_stack([offsets[:, 0], -offsets[:, 1]])
+def arc_lengths(line):
+    return np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+
+
+def sampled_spine():
+    curve, _ = splprep(np.array(SPINE_PIXELS, dtype=float).T, s=0)
+    return np.column_stack(splev(np.linspace(0, 1, SPINE_SAMPLES), curve))
+
+
+def left_normals(headings):
+    return np.column_stack([-np.sin(headings), np.cos(headings)])
+
+
+def headings_along(line):
+    return np.unwrap(np.arctan2(*np.gradient(line, axis=0).T[::-1]))
+
+
+def boomerang_spine(lengths, original_headings):
+    fraction = lengths / lengths[-1]
+    elbow = fraction - np.sin(2 * np.pi * fraction) / (2 * np.pi)
+    turn = np.radians(BEND_DEGREES) * np.sign(original_headings[-1] - original_headings[0])
+    headings = turn * ((1 - ELBOW_SHARE) * fraction + ELBOW_SHARE * elbow)
+    steps = np.gradient(lengths)[:, None] * np.column_stack([np.cos(headings), np.sin(headings)])
+    return np.cumsum(steps, axis=0), headings
+
+
+def bend_into_boomerang(points):
+    spine = sampled_spine()
+    headings = headings_along(spine)
+    bent_spine, bent_headings = boomerang_spine(arc_lengths(spine), headings)
+    _, nearest = cKDTree(spine).query(points)
+    offsets = points - spine[nearest]
+    across = np.einsum("ij,ij->i", offsets, left_normals(headings)[nearest]) * BLADE_WIDENING
+    along = np.einsum("ij,ij->i", offsets, left_normals(headings - np.pi / 2)[nearest])
+    sideways = left_normals(bent_headings)[nearest] * across[:, None]
+    return bent_spine[nearest] + sideways + left_normals(bent_headings - np.pi / 2)[nearest] * along[:, None]
+
+
+def enclosing_circle(points):
+    center = points.mean(axis=0)
+    for iteration in range(1, CIRCLE_ITERATIONS):
+        farthest = points[np.argmax(np.hypot(*(points - center).T))]
+        center = center + (farthest - center) / (iteration + 1)
+    return center, np.hypot(*(points - center).T).max()
+
+
+def to_model_space(points):
+    center, radius = enclosing_circle(points)
+    return (points - center) * [1, -1] * SPIN_DIAMETER / (2 * radius)
 
 
 def face_outward(corners, center):
@@ -166,7 +217,7 @@ def build():
     outline = subdivide(simplify_loop(trace_outline(mask)))
     points = np.vstack([outline, facet_points(depth, random)])
     heights = [ridge_heights(depth, points, len(outline), random) for _ in range(2)]
-    footprint = to_model_space(points, mask)
+    footprint = to_model_space(bend_into_boomerang(points))
     (HERE / "model.obj").write_text(blade_obj(points, triangulate(points, mask), heights, footprint, art.size))
     (HERE / "hitbox.obj").write_text(hitbox_obj(footprint))
     ice_texture(art, mask).save(HERE / "texture.png", optimize=True)
