@@ -29,12 +29,13 @@ BLADE_INNER_EDGE = [
     (0, 0.86), (22, 0.715), (48, 0.65), (77, 0.54), (97, 0.48), (122, 0.43), (129, 0.43), (146, 0.45), (164, 0.51),
     (194, 0.68), (205, 0.705), (216, 0.75), (226, 0.79), (236, 0.86),
 ]
-HOOK_OUTER_EDGE = [(131, 0.94), (139, 0.985), (141, 1), (153, 1), (167, 0.995), (176, 0.98), (177, 0.9), (190, 0.84)]
-HOOK_INNER_EDGE = [(131, 0.94), (145, 0.83), (149, 0.84), (156, 0.78), (168, 0.69), (181, 0.7), (190, 0.84)]
+HOOK_OUTER_EDGE = [(131, 0.94), (139, 0.985), (141, 1), (153, 1), (167, 0.995), (176, 0.98), (180, 0.72)]
+HOOK_INNER_EDGE = [(131, 0.94), (145, 0.83), (149, 0.84), (156, 0.77), (166, 0.68), (180, 0.72)]
 
 BEVEL_WIDTH = 0.095
 LARGEST_BEVEL_SHARE = 0.34
-BEVEL_HEIGHT_SHARE = 0.6
+BEVEL_HEIGHT_SHARE = 0.78
+HOLLOW_GRIND_SHARE = 0.3
 RIDGE_POSITION = 0.6
 BEVEL_ROW = 2
 RIDGE_ROW = 5
@@ -54,10 +55,17 @@ TEXTURE_SIZE = 1024
 BLADE_TEXTURE_SHARE = 0.75
 BLADE_TEXTURE_ROWS = int(TEXTURE_SIZE * BLADE_TEXTURE_SHARE)
 BLADE = Shard(BLADE_OUTER_EDGE, BLADE_INNER_EDGE, 0.08, 0.08, 0.28, 1 - BLADE_TEXTURE_SHARE, 1)
-HOOK = Shard(HOOK_OUTER_EDGE, HOOK_INNER_EDGE, 0.068, 0.15, 0.25, 0, 1 - BLADE_TEXTURE_SHARE)
+HOOK = Shard(HOOK_OUTER_EDGE, HOOK_INNER_EDGE, 0.068, 0.15, 0.4, 0, 1 - BLADE_TEXTURE_SHARE)
+JOINT_ALONG = (0.35, 0.6)
+JOINT_ACROSS = (0.2, 0.33)
+CLEAR_ICE_ROWS = (250, 650)
+CLEAR_ICE_COLUMNS = (330, 630)
 TEXTURE_CONTRAST = 1.35
 TEXTURE_SATURATION = 1.25
-EDGE_FROST_SHARE = 0.07
+EDGE_FROST_SHARE = 0.085
+POLISHED_SHARE = 0.3
+POLISHED_RELIEF = 0.15
+HOOK_RELIEF = 0.5
 TEXTURE_ACROSS = [0, 0.125, 0.25, 0.37, 0.48, 0.6, 0.73, 0.87, 1]
 EDGE_FROST_COLOR = (238, 250, 255)
 EDGE_FROST_STRENGTH = 0.85
@@ -102,7 +110,7 @@ def across_rows(widths, relief):
 
 
 def height_rows(ridge_heights, inner_share, relief):
-    shares = [0, BEVEL_HEIGHT_SHARE / 2, *np.linspace(BEVEL_HEIGHT_SHARE, 1, 4), *np.linspace(1, inner_share, 4)[1:]]
+    shares = [0, HOLLOW_GRIND_SHARE, *np.linspace(BEVEL_HEIGHT_SHARE, 1, 4), *np.linspace(1, inner_share, 4)[1:]]
     return np.outer(shares, ridge_heights) * (1 + HEIGHT_RELIEF * relief)
 
 
@@ -290,16 +298,37 @@ def vivid_art():
     return np.asarray(vivid, dtype=float)
 
 
+def joined_hook(hook, blade):
+    rows, columns = hook.shape[:2]
+    toward_root = np.interp(np.linspace(0, 1, columns), JOINT_ALONG, [0, 1])
+    toward_body = np.interp(np.linspace(0, 1, rows), JOINT_ACROSS, [0, 1])
+    share = np.outer(toward_body, toward_root)[..., None]
+    clear_ice = blade[slice(*CLEAR_ICE_ROWS), slice(*CLEAR_ICE_COLUMNS)]
+    stretch = (rows / clear_ice.shape[0], columns / clear_ice.shape[1], 1)
+    return hook * (1 - share) + ndimage.zoom(clear_ice, stretch, order=1) * share
+
+
 def ice_colors():
     colors = vivid_art()
     blade = texture_strip(colors, BLADE_TEXTURE_ROWS, *BLADE_ART_POSITIONS, BLADE_ACROSS_PIXELS)
     hook = texture_strip(colors, TEXTURE_SIZE - BLADE_TEXTURE_ROWS, *HOOK_ART_POSITIONS, HOOK_ACROSS_PIXELS)
-    return np.concatenate([blade, hook])
+    return np.concatenate([blade, joined_hook(hook, blade)])
+
+
+def strips(image):
+    return np.split(image, [BLADE_TEXTURE_ROWS])
 
 
 def color_image(colors, relief):
-    strips = zip(np.split(colors, [BLADE_TEXTURE_ROWS]), np.split(relief, [BLADE_TEXTURE_ROWS]))
-    return Image.fromarray(np.concatenate([frosted(*strip) for strip in strips]).clip(0, 255).astype(np.uint8))
+    frosted_strips = [frosted(*strip) for strip in zip(strips(colors), strips(relief))]
+    return Image.fromarray(np.concatenate(frosted_strips).clip(0, 255).astype(np.uint8))
+
+
+def shard_relief(relief):
+    across = np.concatenate([np.linspace(0, 1, len(strip)) for strip in strips(relief)])
+    strength = np.interp(across, [0, POLISHED_SHARE], [POLISHED_RELIEF, 1])
+    strength[BLADE_TEXTURE_ROWS:] *= HOOK_RELIEF
+    return relief * strength[:, None]
 
 
 def normal_image(relief):
@@ -311,11 +340,11 @@ def normal_image(relief):
 
 def build():
     colors = ice_colors()
-    relief = relief_of(colors, FACET_RELIEF_BLUR)
+    relief = shard_relief(relief_of(colors, FACET_RELIEF_BLUR))
     (HERE / "model.obj").write_text(blade_obj([BLADE, HOOK], relief, np.random.default_rng(RANDOM_SEED)))
     (HERE / "hitbox.obj").write_text(hitbox_obj(BLADE))
     color_image(colors, relief).save(HERE / "texture.png", optimize=True)
-    normal_image(relief_of(colors, SURFACE_RELIEF_BLUR)).save(HERE / "normal.png", optimize=True)
+    normal_image(shard_relief(relief_of(colors, SURFACE_RELIEF_BLUR))).save(HERE / "normal.png", optimize=True)
 
 
 if __name__ == "__main__":
