@@ -1,4 +1,15 @@
 local FIGURE_TAGS = { "Character", "Enemy", "Summon" }
+local OWNER_TAG = "Character"
+local OWNER_NAME = "Arctic Zephyr"
+local HELD_DESCRIPTION = "Held"
+local HELD_SIDE = 0.2
+local HELD_FRONT = 0.4
+local HELD_HEIGHT = 0.66
+local HELD_LEAN = 10
+local HELD_PITCH = 90 - HELD_LEAN
+local HELD_YAW = -90
+local HELD_ROLL = -90
+local HELD_TOLERANCE = 0.05
 local HEX_REACH = 0.6
 local GAP_ABOVE_FIGURE = 0.12
 local GAP_ABOVE_SURFACE = 0.18
@@ -50,6 +61,10 @@ local nextSettleTime = 0
 local turn = { remaining = 0, speed = 0 }
 local landing = nil
 local carriedHex = nil
+local nextOwnerCheckTime = 0
+local heldAt = nil
+local heldPose = nil
+local isRising = false
 
 local function isUnder(bounds, position)
   local reachX = math.max(HEX_REACH, bounds.size.x / 2)
@@ -57,8 +72,18 @@ local function isUnder(bounds, position)
   return math.abs(bounds.center.x - position.x) <= reachX and math.abs(bounds.center.z - position.z) <= reachZ
 end
 
+local function isOwner(figure)
+  return figure.hasTag(OWNER_TAG) and figure.getName() == OWNER_NAME
+end
+
+local function findOwner()
+  for _, figure in ipairs(getObjectsWithTag(OWNER_TAG)) do
+    if isOwner(figure) then return figure end
+  end
+end
+
 local function figureTop(figure, position)
-  if figure.held_by_color then return nil end
+  if figure.held_by_color or isOwner(figure) then return nil end
   if not isUnder(figure.getBounds(), position) then return nil end
   local visible = figure.getVisualBoundsNormalized()
   return visible.center.y + visible.size.y / 2
@@ -222,8 +247,83 @@ local function animateLanding()
 end
 
 local function spinInPlace()
+  if heldAt then return end
   finishLanding()
   startLanding()
+end
+
+local function sharesHex(figure, position)
+  local place = figure.getPosition()
+  local across, along = place.x - position.x, place.z - position.z
+  return math.sqrt(across * across + along * along) < Grid.sizeX / 2
+end
+
+local function isPutDown(figure)
+  return not figure.held_by_color and not figure.isSmoothMoving()
+end
+
+local function heldPosition(figure)
+  local place, facing = figure.getPosition(), math.rad(figure.getRotation().y)
+  local frontX, frontZ = math.sin(facing), math.cos(facing)
+  return Vector(
+    place.x + frontX * HELD_FRONT + frontZ * HELD_SIDE,
+    surfaceHeight(place) + HELD_HEIGHT,
+    place.z + frontZ * HELD_FRONT - frontX * HELD_SIDE
+  )
+end
+
+local function heldRotation(figure)
+  return Vector(HELD_PITCH, figure.getRotation().y + HELD_YAW, HELD_ROLL)
+end
+
+local function isPosedLike(position, rotation)
+  if not heldPose then return false end
+  return heldPose.position:distance(position) < HELD_TOLERANCE and heldPose.rotation:distance(rotation) < TURN_REST_DEGREES
+end
+
+local function beHeldBy(figure)
+  heldAt = figure.getPosition()
+  local position, rotation = heldPosition(figure), heldRotation(figure)
+  if isPosedLike(position, rotation) then return end
+  finishLanding()
+  heldPose = { position = position, rotation = rotation }
+  self.setDescription(HELD_DESCRIPTION)
+  self.setPositionSmooth(position, false, true)
+  self.setRotationSmooth(rotation, false, true)
+end
+
+local function stayHeld()
+  stopDrifting()
+  local isInPlace = self.getPosition():distance(heldPose.position) < SETTLED_DISTANCE
+  local isStanding = math.abs(self.getRotation().x - HELD_PITCH) < TURN_REST_DEGREES
+  if isInPlace and isStanding then return end
+  self.setPosition(heldPose.position)
+  self.setRotation(heldPose.rotation)
+end
+
+local function stopBeingHeld()
+  heldAt = nil
+  heldPose = nil
+  self.setDescription("")
+end
+
+local function riseFrom(place)
+  isRising = true
+  stopBeingHeld()
+  self.setPositionSmooth({ place.x, findRestingHeight(place), place.z }, false, true)
+  self.setRotationSmooth({ 0, HEADING, 0 }, false, true)
+end
+
+local function checkOwner()
+  if Time.time < nextOwnerCheckTime then return end
+  nextOwnerCheckTime = Time.time + SCAN_SECONDS
+  local owner = findOwner()
+  local isTogether = owner and sharesHex(owner, heldAt or self.getPosition())
+  if isTogether and isPutDown(owner) then
+    beHeldBy(owner)
+  elseif heldAt and not isTogether then
+    riseFrom(heldAt)
+  end
 end
 
 local function passThroughObjects()
@@ -274,6 +374,15 @@ local function centerOnPointer()
   self.held_position_offset = { 0, self.held_position_offset.y, 0 }
 end
 
+local function animateRest()
+  if isRising then
+    isRising = false
+    startLanding()
+  end
+  hover()
+  if landing then animateLanding() end
+end
+
 function onUpdate()
   if self.held_by_color then
     if carriedHex then animateCarry() end
@@ -281,21 +390,26 @@ function onUpdate()
   end
   keepSettled()
   if self.getLock() or self.isSmoothMoving() then return end
-  hover()
-  if landing then animateLanding() end
+  checkOwner()
+  if self.isSmoothMoving() then return end
+  if heldAt then stayHeld() else animateRest() end
 end
 
 function onPickUp()
   centerOnPointer()
   finishLanding()
+  stopBeingHeld()
+  isRising = false
+  self.setRotation({ 0, HEADING, 0 })
   releaseFog(CARRIED_FOG)
   carriedHex = hexUnder(self.getPosition())
 end
 
 function onDrop()
   nextScanTime = 0
-  startLanding()
+  nextOwnerCheckTime = 0
   carriedHex = nil
+  startLanding()
 end
 
 function onLoad()

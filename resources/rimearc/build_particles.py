@@ -38,12 +38,13 @@ BETWEEN_CONSTANTS = 3
 WHOLE_SHEET = 0
 SINGLE_ROW = 1
 WORLD_SPACE = 1
+ALWAYS_SIMULATE = 3
 GRADIENT_END = 65535
 PARTICLE_LIMIT = 1000
 
 EFFECTS = {
     "fog": {
-        "archive": "CAB-52696d65617263466f675370697269744d",
+        "archive": "CAB-52696d65617263466f675370697269744e",
         "sheet": "smoke",
         "facing": LIE_FLAT,
         "rate": 5.0,
@@ -64,7 +65,7 @@ EFFECTS = {
         "fade_out": 0.6,
     },
     "mist": {
-        "archive": "CAB-52696d656172634d69737453706972697448",
+        "archive": "CAB-52696d656172634d69737453706972697449",
         "sheet": "smoke",
         "facing": FACE_CAMERA,
         "rate": 0.0,
@@ -85,7 +86,7 @@ EFFECTS = {
         "fade_out": 0.3,
     },
     "shards": {
-        "archive": "CAB-52696d65617263536861726473706972697448",
+        "archive": "CAB-52696d65617263536861726473706972697449",
         "sheet": "crystals",
         "facing": FACE_CAMERA,
         "rate": 0.0,
@@ -221,6 +222,7 @@ def edit_particles(particles, effect):
     pick_frames(particles["UVModule"], effect["sheet"])
     particles["EmissionModule"]["rateOverTime"]["scalar"] = effect["rate"]
     particles["moveWithTransform"] = WORLD_SPACE
+    particles["cullingMode"] = ALWAYS_SIMULATE
     particles["simulationSpeed"] = effect["pace"]
     particles["SizeModule"]["enabled"] = effect["sheet"] == "smoke"
     particles["lengthInSec"] = effect["life"][1]
