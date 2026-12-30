@@ -25,11 +25,11 @@ EDGE_FROST_STRENGTH = 0.85
 SPINE_PIXELS = [(132, 735), (150, 620), (190, 510), (255, 400), (340, 320), (450, 265), (580, 250), (690, 262), (805, 275)]
 SPINE_SAMPLES = 2000
 BEND_DEGREES = 200
-CRESCENT_HALF_WIDTH_PIXELS = 100
-TIP_HALF_WIDTH_PIXELS = 8
-WIDEST_STRETCH = 2.2
-WIDTH_WINDOW = 0.06
-WIDTH_SMOOTHING = 0.04
+ELBOW_SHARE = 0.4
+HORN_STRETCHES = [(0.01, 0.18, 2.2), (0.64, 0.88, 1.4)]
+CHIP_SHARE = 0.16
+BLADE_WIDENING = 1.8
+MIDDLE_WIDENING = 0.3
 CIRCLE_ITERATIONS = 5000
 OUTLINE_TOLERANCE_PIXELS = 2.5
 OUTLINE_STEP_PIXELS = 22
@@ -167,48 +167,47 @@ def headings_along(line):
     return np.unwrap(np.arctan2(*np.gradient(line, axis=0).T[::-1]))
 
 
-def crescent_spine(lengths, original_headings):
-    fraction = lengths / lengths[-1]
-    turn = np.radians(BEND_DEGREES) * np.sign(original_headings[-1] - original_headings[0])
-    headings = turn * fraction
-    steps = np.gradient(lengths)[:, None] * np.column_stack([np.cos(headings), np.sin(headings)])
-    return np.cumsum(steps, axis=0), headings
+def horn_stretch():
+    fraction = np.linspace(0, 1, SPINE_SAMPLES)
+    stretch = np.ones(SPINE_SAMPLES)
+    for start, end, amount in HORN_STRETCHES:
+        stretch += amount * np.sin(np.pi * np.clip((fraction - start) / (end - start), 0, 1))
+    return stretch
 
 
-def outline_half_widths(positions, across):
-    window = int(WIDTH_WINDOW * SPINE_SAMPLES)
-    reach = np.zeros(SPINE_SAMPLES)
-    np.maximum.at(reach, positions, across)
-    widest = ndimage.maximum_filter1d(reach, 2 * window + 1, mode="nearest")
-    return ndimage.gaussian_filter1d(widest, WIDTH_SMOOTHING * SPINE_SAMPLES, mode="nearest")
-
-
-def crescent_half_widths():
-    middle = np.sin(np.linspace(0, np.pi, SPINE_SAMPLES))
-    return TIP_HALF_WIDTH_PIXELS + (CRESCENT_HALF_WIDTH_PIXELS - TIP_HALF_WIDTH_PIXELS) * middle
-
-
-def stretch_to_crescent(positions, across, outline_count):
-    stretched = across.copy()
-    for side in (-1, 1):
-        outline_reach = np.maximum(0, side * across[:outline_count])
-        current = outline_half_widths(positions[:outline_count], outline_reach)
-        stretch = np.minimum(WIDEST_STRETCH, crescent_half_widths() / np.maximum(current, 1))
-        on_side = side * across > 0
-        stretched[on_side] *= stretch[positions[on_side]]
-    return stretched
-
-
-def bend_into_crescent(points, outline_count):
+def spine_coordinates(points):
     spine = sampled_spine()
     headings = headings_along(spine)
-    bent_spine, bent_headings = crescent_spine(arc_lengths(spine), headings)
     _, nearest = cKDTree(spine).query(points)
     offsets = points - spine[nearest]
     across = np.einsum("ij,ij->i", offsets, left_normals(headings)[nearest])
-    across = stretch_to_crescent(nearest, across, outline_count)
     along = np.einsum("ij,ij->i", offsets, left_normals(headings - np.pi / 2)[nearest])
-    sideways = left_normals(bent_headings)[nearest] * across[:, None]
+    return nearest, across, along
+
+
+def boomerang_spine(steps, original_headings):
+    fraction = np.cumsum(steps) / steps.sum()
+    elbow = fraction - np.sin(2 * np.pi * fraction) / (2 * np.pi)
+    turn = np.radians(BEND_DEGREES) * np.sign(original_headings[-1] - original_headings[0])
+    headings = turn * ((1 - ELBOW_SHARE) * fraction + ELBOW_SHARE * elbow)
+    return np.cumsum(steps[:, None] * np.column_stack([np.cos(headings), np.sin(headings)]), axis=0), headings
+
+
+def chip_horns(across, nearest, outline_count, random):
+    stretched = np.minimum(1, horn_stretch() - 1)[nearest[:outline_count]]
+    chipped = across.copy()
+    chipped[:outline_count] *= 1 - CHIP_SHARE * stretched * random.uniform(-1, 1, outline_count)
+    return chipped
+
+
+def bend_into_boomerang(points, outline_count, random):
+    spine = sampled_spine()
+    steps = np.gradient(arc_lengths(spine)) * horn_stretch()
+    bent_spine, bent_headings = boomerang_spine(steps, headings_along(spine))
+    nearest, across, along = spine_coordinates(points)
+    across = chip_horns(across, nearest, outline_count, random)
+    widening = BLADE_WIDENING + MIDDLE_WIDENING * middle_share(points)
+    sideways = left_normals(bent_headings)[nearest] * (across * widening)[:, None]
     return bent_spine[nearest] + sideways + left_normals(bent_headings - np.pi / 2)[nearest] * along[:, None]
 
 
@@ -283,7 +282,7 @@ def build():
     outline = subdivide(simplify_loop(trace_outline(mask)))
     points = np.vstack([outline, surface_points(depth, random)])
     heights = [blade_heights(depth, points, len(outline), random) for _ in range(2)]
-    footprint = to_model_space(bend_into_crescent(points, len(outline)))
+    footprint = to_model_space(bend_into_boomerang(points, len(outline), random))
     (HERE / "model.obj").write_text(blade_obj(points, triangulate(points, mask), heights, footprint, art.size))
     (HERE / "hitbox.obj").write_text(hitbox_obj(footprint))
     ice_texture(art, mask, depth).save(HERE / "texture.png", optimize=True)
