@@ -61,8 +61,8 @@ local WISP_THICKNESS = 0.018
 local WISP_LOWEST = -0.35
 local WISP_HEIGHT_STEP = 0.12
 
-local CALM_FOG_RATE = 8
-local SPIN_FOG_RATE = 34
+local CALM_FOG_RATE = 22
+local SPIN_FOG_RATE = 45
 local FOG_BURST_SECONDS = 0.4
 
 local WHITE = { 0.94, 1, 1 }

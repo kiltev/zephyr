@@ -8,7 +8,7 @@ from scipy import ndimage
 
 HERE = Path(__file__).resolve().parent
 BUNDLE_NAME = "rimearc-fog"
-ARCHIVE_NAME = "CAB-52696d65617263466f6753706972697434"
+ARCHIVE_NAME = "CAB-52696d65617263466f6753706972697436"
 TILES = 8
 FRAME_PIXELS = 128
 PUFF_RADIUS = 0.92
@@ -22,14 +22,18 @@ FLAKE_DRIFT_PIXELS = 30
 RANDOM_SEED = 11
 SNOW_WHITE = (0.95, 0.985, 1.0)
 ICE_WHITE = (0.80, 0.92, 1.0)
-FOG_OPACITY = 0.36
+FOG_OPACITY = 0.12
 GLOW = 0.55
-PARTICLE_SIZE = (0.65, 0.95)
-PARTICLES_PER_SECOND = 8.0
+PARTICLE_SIZE = (0.6, 0.85)
+PARTICLES_PER_SECOND = 22.0
 PARTICLE_SECONDS = 3.0
 SPREAD_SPEED = 0.05
-SINK_SPEED = (-0.07, 0.0)
-CLOUD_SIZE = {"x": 0.75, "y": 0.75, "z": 0.12}
+RISE_SPEED = (-0.04, 0.03)
+CLOUD_RADIUS = 0.62
+CLOUD_THICKNESS = 0.06
+CIRCLE_SHAPE = 10
+LOOPING_ARC = 1
+GOLDEN_TURN = 0.381966
 FACE_CAMERA = 0
 UNCOMPRESSED_RGBA = 4
 
@@ -80,6 +84,16 @@ def recolor(gradient):
         gradient[key].update(zip("rgb", color))
 
 
+def fill_circle(shape):
+    shape["type"] = CIRCLE_SHAPE
+    shape["m_Scale"] = {"x": 1.0, "y": 1.0, "z": 1.0}
+    shape["radius"]["value"] = CLOUD_RADIUS
+    shape["radiusThickness"] = 1.0
+    shape["randomPositionAmount"] = CLOUD_THICKNESS
+    shape["arc"]["mode"] = LOOPING_ARC
+    shape["arc"]["speed"]["scalar"] = GOLDEN_TURN * PARTICLES_PER_SECOND
+
+
 def snow_fog(particles):
     initial, velocity = particles["InitialModule"], particles["VelocityModule"]
     set_between(initial["startSize"], *PARTICLE_SIZE)
@@ -88,8 +102,8 @@ def snow_fog(particles):
     particles["EmissionModule"]["rateOverTime"]["scalar"] = PARTICLES_PER_SECOND
     set_between(velocity["x"], -SPREAD_SPEED, SPREAD_SPEED)
     set_between(velocity["y"], -SPREAD_SPEED, SPREAD_SPEED)
-    set_between(velocity["z"], *SINK_SPEED)
-    particles["ShapeModule"]["m_Scale"] = dict(CLOUD_SIZE)
+    set_between(velocity["z"], *RISE_SPEED)
+    fill_circle(particles["ShapeModule"])
     recolor(particles["ColorModule"]["gradient"]["maxGradient"])
     particles["prewarm"] = True
 
