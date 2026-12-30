@@ -8,27 +8,29 @@ from scipy import ndimage
 
 HERE = Path(__file__).resolve().parent
 BUNDLE_NAME = "rimearc-fog"
-ARCHIVE_NAME = "CAB-52696d65617263466f6753706972697431"
+ARCHIVE_NAME = "CAB-52696d65617263466f6753706972697434"
 TILES = 8
 FRAME_PIXELS = 128
 PUFF_RADIUS = 0.92
 PUFF_SOFTNESS = 1.4
-NOISE_SCALES = ((14, 1.0), (6, 0.5), (3, 0.25))
+NOISE_SCALES = ((18, 1.0), (9, 0.3))
 NOISE_FLOOR = 0.3
-FLAKES_PER_PUFF = 26
+FLAKES_PER_PUFF = 3
 FLAKE_BLUR = 0.8
 FLAKE_STRENGTH = 6.0
 FLAKE_DRIFT_PIXELS = 30
 RANDOM_SEED = 11
 SNOW_WHITE = (0.95, 0.985, 1.0)
 ICE_WHITE = (0.80, 0.92, 1.0)
-FOG_OPACITY = 0.2
+FOG_OPACITY = 0.36
 GLOW = 0.55
-PARTICLE_SIZE = (1.5, 2.3)
-PARTICLES_PER_SECOND = 9.0
-PARTICLE_SECONDS = 3.6
-SPREAD_SPEED = 0.22
-SINK_SPEED = (-0.16, -0.02)
+PARTICLE_SIZE = (0.65, 0.95)
+PARTICLES_PER_SECOND = 8.0
+PARTICLE_SECONDS = 3.0
+SPREAD_SPEED = 0.05
+SINK_SPEED = (-0.07, 0.0)
+CLOUD_SIZE = {"x": 0.75, "y": 0.75, "z": 0.12}
+FACE_CAMERA = 0
 UNCOMPRESSED_RGBA = 4
 
 
@@ -87,8 +89,13 @@ def snow_fog(particles):
     set_between(velocity["x"], -SPREAD_SPEED, SPREAD_SPEED)
     set_between(velocity["y"], -SPREAD_SPEED, SPREAD_SPEED)
     set_between(velocity["z"], *SINK_SPEED)
+    particles["ShapeModule"]["m_Scale"] = dict(CLOUD_SIZE)
     recolor(particles["ColorModule"]["gradient"]["maxGradient"])
     particles["prewarm"] = True
+
+
+def face_camera(renderer):
+    renderer["m_RenderMode"] = FACE_CAMERA
 
 
 def whiten(material):
@@ -109,6 +116,7 @@ def disable(collider):
 
 TREE_EDITS = {
     "ParticleSystem": snow_fog,
+    "ParticleSystemRenderer": face_camera,
     "Material": whiten,
     "AssetBundle": rename_bundle,
     "BoxCollider": disable,

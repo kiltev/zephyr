@@ -23,13 +23,12 @@ local TRAIL_SECONDS = 0.16
 local TRAIL_LAYERS = 3
 local TRAIL_POINTS = 10
 
-local FLAKE_COUNT = 40
+local FLAKE_COUNT = 16
 local FLAKE_LIFE = 1.1
 local FLAKE_SIZE = 0.05
 local FLAKE_SIZE_VARIATION = 0.035
 local FLAKE_THICKNESS = 0.012
-local FLAKE_ARMS = 3
-local FLAKE_FLIGHT = 0.75
+local FLAKE_FLIGHT = 0.3
 local FLAKE_RISE = 0.45
 local FLAKE_FALL = 1.1
 local FLAKE_TUMBLE = 3
@@ -38,22 +37,22 @@ local GOLDEN_ANGLE = 2.4
 local RING_SECONDS = 0.7
 local RING_POINTS = 36
 local RING_START_RADIUS = 0.35
-local RING_GROWTH = 1.0
+local RING_GROWTH = 0.55
 local RING_THICKNESS = 0.025
 local RING_SPIKES = 12
 local RING_SPIKE_DEPTH = 0.06
 
-local WISP_COUNT = 9
+local WISP_COUNT = 5
 local WISP_LIFE = 1.2
 local WISP_POINTS = 14
 local WISP_LENGTH = 1.5
 local WISP_TURN = 5
 local WISP_THICKNESS = 0.018
-local WISP_LOWEST = -0.45
-local WISP_HEIGHT_STEP = 0.1
+local WISP_LOWEST = -0.35
+local WISP_HEIGHT_STEP = 0.12
 
-local CALM_FOG_RATE = 9
-local SPIN_FOG_RATE = 34
+local CALM_FOG_RATE = 8
+local SPIN_FOG_RATE = 16
 
 local WHITE = { 0.94, 1, 1 }
 local ICE = { 0.55, 0.9, 1 }
@@ -163,12 +162,12 @@ local function addTrails(lines, turnRate)
 end
 
 local function addSnowflake(lines, center, size, tumble, color)
-  for arm = 1, FLAKE_ARMS do
-    local angle = tumble + arm * math.pi / FLAKE_ARMS
-    local offsetX, offsetZ = size * math.cos(angle), size * math.sin(angle)
+  local offsetX, offsetZ = size * math.cos(tumble), size * math.sin(tumble)
+  local arms = { { offsetX, 0, offsetZ }, { -offsetZ, 0, offsetX }, { 0, size, 0 } }
+  for _, arm in ipairs(arms) do
     addLine(lines, {
-      { center[1] - offsetX, center[2], center[3] - offsetZ },
-      { center[1] + offsetX, center[2], center[3] + offsetZ },
+      { center[1] - arm[1], center[2] - arm[2], center[3] - arm[3] },
+      { center[1] + arm[1], center[2] + arm[2], center[3] + arm[3] },
     }, color, FLAKE_THICKNESS)
   end
 end
@@ -187,7 +186,7 @@ local function addWisp(lines, index, elapsed, turned)
   local age = (elapsed - index * (SPIN_SECONDS - WISP_LIFE) / WISP_COUNT) / WISP_LIFE
   if age <= 0 or age >= 1 then return end
   local head = index * GOLDEN_ANGLE - WISP_TURN * age + turned
-  local radius = 0.65 + 0.5 * age + 0.12 * math.cos(index)
+  local radius = 0.6 + 0.25 * age + 0.12 * math.cos(index)
   local height = WISP_LOWEST + WISP_HEIGHT_STEP * index
   local points = curve(WISP_POINTS, function(fraction)
     return around(radius - 0.2 * fraction, head + WISP_LENGTH * fraction, height - 0.12 * fraction)
