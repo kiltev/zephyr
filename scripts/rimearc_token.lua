@@ -10,16 +10,17 @@ local GLIDE_RATE = 9
 local SETTLED_DISTANCE = 0.004
 local DRIFT_SPEED = 0.001
 
-local BURST_SECONDS = 1.1
+local BURST_SECONDS = 1.4
 
 local FLAT_TOP_HEXES = 2
-local HALF_TURN_DEGREES = 180
+local FULL_TURN_DEGREES = 360
+local HEADING = 180
 local TURN_EASE_RATE = 7
 local TURN_TOP_SPEED = 1080
 local TURN_SPEED_RESPONSE = 30
 local TURN_REST_DEGREES = 0.5
 local DEGREES_PER_SPIN_INDEX = 15
-local SPIN_INDEXES = 24
+local HEADING_SPIN_INDEX = HEADING / DEGREES_PER_SPIN_INDEX
 
 local CARRY = {
   shards = { rate = 65, speed = 0.25, life = 0.4, opacity = 1 },
@@ -152,23 +153,21 @@ local function throwFrostWhileTurning()
   throwFrost(CARRY, turn.speed / TURN_TOP_SPEED)
 end
 
-local function addHalfTurn()
-  if turn.remaining > HALF_TURN_DEGREES then return 0 end
-  turn.remaining = turn.remaining + HALF_TURN_DEGREES
-  return HALF_TURN_DEGREES
+local function startTurn()
+  if turn.remaining <= FULL_TURN_DEGREES / 2 then turn.remaining = turn.remaining + FULL_TURN_DEGREES end
 end
 
-local function endTurn(heading)
+local function endTurn()
   turn = { remaining = 0, speed = 0 }
-  self.setRotation({ 0, heading, 0 })
+  self.setRotation({ 0, HEADING, 0 })
   throwFrost(CARRY, 0)
 end
 
-local function advanceTurn(heading)
+local function advanceTurn()
   local wantedSpeed = math.min(TURN_TOP_SPEED, turn.remaining * TURN_EASE_RATE)
   turn.speed = turn.speed + (wantedSpeed - turn.speed) * math.min(1, TURN_SPEED_RESPONSE * Time.delta_time)
   turn.remaining = math.max(0, turn.remaining - turn.speed * Time.delta_time)
-  self.setRotation({ 0, heading - turn.remaining, 0 })
+  self.setRotation({ 0, HEADING - turn.remaining, 0 })
 end
 
 local function zigzagPoint(radius, angle)
@@ -194,14 +193,14 @@ local function animateWindRing(elapsed)
   end
 end
 
-local function startLanding(heading)
-  local addedDegrees = addHalfTurn()
-  landing = { startTime = Time.time, heading = heading + addedDegrees }
+local function startLanding()
+  startTurn()
+  landing = { startTime = Time.time }
 end
 
 local function finishLanding()
   if not landing then return end
-  endTurn(landing.heading)
+  endTurn()
   self.setVectorLines({})
   releaseFog(RESTING_FOG)
   landing = nil
@@ -213,7 +212,7 @@ local function animateLanding()
     finishLanding()
     return
   end
-  advanceTurn(landing.heading)
+  advanceTurn()
   animateWindRing(elapsed)
   if elapsed < DROP_BURST_SECONDS then
     throwFrost(DROP, 1)
@@ -224,7 +223,7 @@ end
 
 local function spinInPlace()
   finishLanding()
-  startLanding(self.getRotation().y)
+  startLanding()
 end
 
 local function passThroughObjects()
@@ -253,25 +252,21 @@ local function hexUnder(position)
   return nearestColumn .. "," .. math.floor(nearestRow + rowRest + columnRest / 2 + 0.5)
 end
 
-local function heldHeading()
-  return self.held_spin_index * DEGREES_PER_SPIN_INDEX
-end
-
 local function turnOnEnteringHex()
   local hex = hexUnder(self.getPosition())
   if hex == carriedHex then return end
   carriedHex = hex
-  local addedIndexes = addHalfTurn() / DEGREES_PER_SPIN_INDEX
-  self.held_spin_index = (self.held_spin_index + addedIndexes) % SPIN_INDEXES
+  startTurn()
 end
 
 local function animateCarry()
+  self.held_spin_index = HEADING_SPIN_INDEX
   turnOnEnteringHex()
   if turn.remaining > TURN_REST_DEGREES then
-    advanceTurn(heldHeading())
+    advanceTurn()
     throwFrostWhileTurning()
   elseif turn.speed > 0 then
-    endTurn(heldHeading())
+    endTurn()
   end
 end
 
@@ -299,7 +294,7 @@ end
 
 function onDrop()
   nextScanTime = 0
-  startLanding(heldHeading())
+  startLanding()
   carriedHex = nil
 end
 
