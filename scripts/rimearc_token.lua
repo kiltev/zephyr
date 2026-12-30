@@ -9,6 +9,7 @@ local HELD_SINK = 0.02
 local HELD_HEIGHT = BLADE_RADIUS - HELD_SINK
 local HELD_PITCH = 90
 local HELD_YAW = -90
+local MISSING_HOLDER_SECONDS = 2
 local HELD_ROLL = -90
 local HEX_REACH = 0.6
 local GAP_ABOVE_FIGURE = 0.12
@@ -63,12 +64,17 @@ local landing = nil
 local carriedHex = nil
 local nextOwnerCheckTime = 0
 local holder = nil
+local holderSeenTime = 0
 local isRising = false
 
 local function isUnder(bounds, position)
   local reachX = math.max(HEX_REACH, bounds.size.x / 2)
   local reachZ = math.max(HEX_REACH, bounds.size.z / 2)
   return math.abs(bounds.center.x - position.x) <= reachX and math.abs(bounds.center.z - position.z) <= reachZ
+end
+
+local function isGone(object)
+  return object == nil or object.isDestroyed()
 end
 
 local function isOwner(figure)
@@ -278,12 +284,14 @@ end
 local function beHeldBy(figure)
   finishLanding()
   holder = figure
+  holderSeenTime = Time.time
   self.setDescription(HELD_DESCRIPTION)
   self.setPositionSmooth(heldPosition(figure), false, true)
   self.setRotationSmooth(heldRotation(figure), false, true)
 end
 
 local function followHolder()
+  holderSeenTime = Time.time
   stopDrifting()
   self.setPosition(heldPosition(holder))
   self.setRotation(heldRotation(holder))
@@ -300,17 +308,29 @@ local function rise()
   self.setRotationSmooth({ 0, HEADING, 0 }, false, true)
 end
 
+local function replaceHolder()
+  stopDrifting()
+  local owner = findOwner()
+  if owner and sharesHex(owner, self.getPosition()) then
+    holder = owner
+  elseif Time.time - holderSeenTime > MISSING_HOLDER_SECONDS then
+    rise()
+  end
+end
+
+local function stayHeld()
+  if isGone(holder) then replaceHolder() else followHolder() end
+end
+
 local function checkOwner()
-  if Time.time < nextOwnerCheckTime then return end
+  if holder or Time.time < nextOwnerCheckTime then return end
   nextOwnerCheckTime = Time.time + SCAN_SECONDS
   local owner = findOwner()
-  if holder and not owner then rise() end
-  if holder or not owner then return end
-  if isPutDown(owner) and sharesHex(owner, self.getPosition()) then beHeldBy(owner) end
+  if owner and isPutDown(owner) and sharesHex(owner, self.getPosition()) then beHeldBy(owner) end
 end
 
 local function restingFog()
-  if holder and holder.held_by_color then return CARRIED_FOG end
+  if holder and not isGone(holder) and holder.held_by_color then return CARRIED_FOG end
   return RESTING_FOG
 end
 
@@ -380,7 +400,7 @@ function onUpdate()
   if self.getLock() or self.isSmoothMoving() then return end
   checkOwner()
   if self.isSmoothMoving() then return end
-  if holder then followHolder() else animateRest() end
+  if holder then stayHeld() else animateRest() end
 end
 
 function onPickUp()
