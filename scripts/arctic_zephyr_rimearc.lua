@@ -1,4 +1,4 @@
-local REPO_URL = "https://raw.githubusercontent.com/kiltev/zephyr/c3dd2243fc93c2ec94acbc82ceabaa05fda77ef2/"
+local REPO_URL = "https://raw.githubusercontent.com/kiltev/zephyr/68d069469f1355f1e6190edc019b6e74c0196449/"
 local MODEL_URL = REPO_URL .. "resources/rimearc/model.obj"
 local TEXTURE_URL = REPO_URL .. "resources/rimearc/texture.png"
 local NORMAL_MAP_URL = REPO_URL .. "resources/rimearc/normal.png"
