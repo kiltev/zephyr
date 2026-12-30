@@ -1,9 +1,13 @@
-local REPO_URL = "https://raw.githubusercontent.com/kiltev/zephyr/27c3c8bbd3e9a8f728c33c3478745670cad6fbe0/"
+local REPO_URL = "https://raw.githubusercontent.com/kiltev/zephyr/c3dd2243fc93c2ec94acbc82ceabaa05fda77ef2/"
 local MODEL_URL = REPO_URL .. "resources/rimearc/model.obj"
 local TEXTURE_URL = REPO_URL .. "resources/rimearc/texture.png"
 local NORMAL_MAP_URL = REPO_URL .. "resources/rimearc/normal.png"
 local HITBOX_URL = REPO_URL .. "resources/rimearc/hitbox.obj"
-local FOG_URL = REPO_URL .. "resources/rimearc/fog.unity3d"
+local PARTICLE_URLS = {
+  REPO_URL .. "resources/rimearc/fog.unity3d",
+  REPO_URL .. "resources/rimearc/mist.unity3d",
+  REPO_URL .. "resources/rimearc/shards.unity3d",
+}
 local RIMEARC_SCRIPT_URL = REPO_URL .. "scripts/rimearc_token.lua"
 local FLAT_TOKEN_URL = REPO_URL .. "resources/icons/rimearc.png"
 
@@ -66,12 +70,16 @@ local function flatTokenData(tag)
   }
 end
 
-local function fogData()
-  return {
-    Name = "Custom_Assetbundle",
-    Transform = MODEL_SCALE,
-    CustomAssetbundle = { AssetbundleURL = FOG_URL, MaterialIndex = PLASTIC_MATERIAL },
-  }
+local function particleData()
+  local particles = {}
+  for index, url in ipairs(PARTICLE_URLS) do
+    particles[index] = {
+      Name = "Custom_Assetbundle",
+      Transform = MODEL_SCALE,
+      CustomAssetbundle = { AssetbundleURL = url, MaterialIndex = PLASTIC_MATERIAL },
+    }
+  end
+  return particles
 end
 
 local function meshData()
@@ -94,7 +102,7 @@ local function rimearcData(tag, rimearcScript)
     Transform = MODEL_SCALE,
     LuaScript = rimearcScript,
     CustomMesh = meshData(),
-    ChildObjects = { fogData() },
+    ChildObjects = particleData(),
     States = { ["2"] = flatTokenData(tag) },
   }
 end
