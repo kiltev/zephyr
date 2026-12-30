@@ -4,12 +4,12 @@ local OWNER_NAME = "Arctic Zephyr"
 local HELD_DESCRIPTION = "Held"
 local HELD_SIDE = 0.2
 local HELD_FRONT = 0.4
-local HELD_HEIGHT = 0.66
-local HELD_LEAN = 10
-local HELD_PITCH = 90 - HELD_LEAN
+local BLADE_RADIUS = 0.855
+local HELD_SINK = 0.02
+local HELD_HEIGHT = BLADE_RADIUS - HELD_SINK
+local HELD_PITCH = 90
 local HELD_YAW = -90
 local HELD_ROLL = -90
-local HELD_TOLERANCE = 0.05
 local HEX_REACH = 0.6
 local GAP_ABOVE_FIGURE = 0.12
 local GAP_ABOVE_SURFACE = 0.18
@@ -62,8 +62,7 @@ local turn = { remaining = 0, speed = 0 }
 local landing = nil
 local carriedHex = nil
 local nextOwnerCheckTime = 0
-local heldAt = nil
-local heldPose = nil
+local holder = nil
 local isRising = false
 
 local function isUnder(bounds, position)
@@ -247,7 +246,7 @@ local function animateLanding()
 end
 
 local function spinInPlace()
-  if heldAt then return end
+  if holder then return end
   finishLanding()
   startLanding()
 end
@@ -267,7 +266,7 @@ local function heldPosition(figure)
   local frontX, frontZ = math.sin(facing), math.cos(facing)
   return Vector(
     place.x + frontX * HELD_FRONT + frontZ * HELD_SIDE,
-    surfaceHeight(place) + HELD_HEIGHT,
+    place.y + HELD_HEIGHT,
     place.z + frontZ * HELD_FRONT - frontX * HELD_SIDE
   )
 end
@@ -276,41 +275,28 @@ local function heldRotation(figure)
   return Vector(HELD_PITCH, figure.getRotation().y + HELD_YAW, HELD_ROLL)
 end
 
-local function isPosedLike(position, rotation)
-  if not heldPose then return false end
-  return heldPose.position:distance(position) < HELD_TOLERANCE and heldPose.rotation:distance(rotation) < TURN_REST_DEGREES
-end
-
 local function beHeldBy(figure)
-  heldAt = figure.getPosition()
-  local position, rotation = heldPosition(figure), heldRotation(figure)
-  if isPosedLike(position, rotation) then return end
   finishLanding()
-  heldPose = { position = position, rotation = rotation }
+  holder = figure
   self.setDescription(HELD_DESCRIPTION)
-  self.setPositionSmooth(position, false, true)
-  self.setRotationSmooth(rotation, false, true)
+  self.setPositionSmooth(heldPosition(figure), false, true)
+  self.setRotationSmooth(heldRotation(figure), false, true)
 end
 
-local function stayHeld()
+local function followHolder()
   stopDrifting()
-  local isInPlace = self.getPosition():distance(heldPose.position) < SETTLED_DISTANCE
-  local isStanding = math.abs(self.getRotation().x - HELD_PITCH) < TURN_REST_DEGREES
-  if isInPlace and isStanding then return end
-  self.setPosition(heldPose.position)
-  self.setRotation(heldPose.rotation)
+  self.setPosition(heldPosition(holder))
+  self.setRotation(heldRotation(holder))
 end
 
 local function stopBeingHeld()
-  heldAt = nil
-  heldPose = nil
+  holder = nil
   self.setDescription("")
 end
 
-local function riseFrom(place)
+local function rise()
   isRising = true
   stopBeingHeld()
-  self.setPositionSmooth({ place.x, findRestingHeight(place), place.z }, false, true)
   self.setRotationSmooth({ 0, HEADING, 0 }, false, true)
 end
 
@@ -318,12 +304,14 @@ local function checkOwner()
   if Time.time < nextOwnerCheckTime then return end
   nextOwnerCheckTime = Time.time + SCAN_SECONDS
   local owner = findOwner()
-  local isTogether = owner and sharesHex(owner, heldAt or self.getPosition())
-  if isTogether and isPutDown(owner) then
-    beHeldBy(owner)
-  elseif heldAt and not isTogether then
-    riseFrom(heldAt)
-  end
+  if holder and not owner then rise() end
+  if holder or not owner then return end
+  if isPutDown(owner) and sharesHex(owner, self.getPosition()) then beHeldBy(owner) end
+end
+
+local function restingFog()
+  if holder and holder.held_by_color then return CARRIED_FOG end
+  return RESTING_FOG
 end
 
 local function passThroughObjects()
@@ -335,7 +323,7 @@ local function keepSettled()
   if Time.time < nextSettleTime then return end
   nextSettleTime = Time.time + SCAN_SECONDS
   passThroughObjects()
-  if not landing then releaseFog(RESTING_FOG) end
+  if not landing then releaseFog(restingFog()) end
 end
 
 local function hexUnder(position)
@@ -392,7 +380,7 @@ function onUpdate()
   if self.getLock() or self.isSmoothMoving() then return end
   checkOwner()
   if self.isSmoothMoving() then return end
-  if heldAt then stayHeld() else animateRest() end
+  if holder then followHolder() else animateRest() end
 end
 
 function onPickUp()

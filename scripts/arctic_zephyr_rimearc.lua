@@ -15,6 +15,7 @@ local CLASS_NAME = "Arctic Zephyr"
 local RIMEARC_NAME = "Rimearc"
 local MODEL_SCALE = { scaleX = 1, scaleY = 1, scaleZ = 1 }
 local FLAT_TOKEN_SCALE = { scaleX = 0.375, scaleY = 1, scaleZ = 0.375 }
+local LIE_FLAT_SCRIPT = "function onStateChange() self.setRotation({ 0, 180, 0 }) end"
 local PLASTIC_MATERIAL = 0
 local WOOD_MATERIAL = 1
 local SLOT_ABOVE_STANDEE = { 0.394, 2, -0.934 }
@@ -62,6 +63,7 @@ local function flatTokenData(tag)
     Nickname = RIMEARC_NAME,
     Tags = { tag },
     Transform = FLAT_TOKEN_SCALE,
+    LuaScript = LIE_FLAT_SCRIPT,
     CustomImage = {
       ImageURL = FLAT_TOKEN_URL,
       ImageSecondaryURL = FLAT_TOKEN_URL,
