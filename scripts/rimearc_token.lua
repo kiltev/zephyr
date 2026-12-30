@@ -11,7 +11,6 @@ local SETTLED_DISTANCE = 0.004
 local DRIFT_SPEED = 0.001
 
 local BURST_SECONDS = 1.1
-local FULL_TURN = 2 * math.pi
 
 local FLAT_TOP_HEXES = 2
 local HALF_TURN_DEGREES = 180
@@ -22,53 +21,9 @@ local TURN_REST_DEGREES = 0.5
 local DEGREES_PER_SPIN_INDEX = 15
 local SPIN_INDEXES = 24
 
-local BLADE_TIPS = {
-  { radius = 0.86, angle = math.rad(110), width = 0.05 },
-  { radius = 0.86, angle = math.rad(-110), width = 0.05 },
-  { radius = 0.85, angle = math.rad(-30), width = 0.04 },
-}
-local TRAIL_SECONDS = 0.16
-local LONGEST_TRAIL = 2.4
-local TRAIL_LAYERS = 3
-local TRAIL_POINTS = 10
-
-local FLAKE_COUNT = 16
-local FLAKE_LIFE = 0.65
-local EARLY_BURST_POWER = 1.6
-local FLAKE_SIZE = 0.05
-local FLAKE_SIZE_VARIATION = 0.035
-local FLAKE_THICKNESS = 0.012
-local FLAKE_FLIGHT = 0.3
-local FLAKE_RISE = 0.45
-local FLAKE_FALL = 1.1
-local FLAKE_TUMBLE = 3
-local GOLDEN_ANGLE = 2.4
-
-local RING_SECONDS = 0.4
-local RING_POINTS = 36
-local RING_START_RADIUS = 0.35
-local RING_GROWTH = 0.55
-local RING_THICKNESS = 0.025
-local RING_SPIKES = 12
-local RING_SPIKE_DEPTH = 0.06
-
-local WISP_COUNT = 5
-local WISP_LIFE = 0.6
-local WISP_POINTS = 14
-local WISP_LENGTH = 1.5
-local WISP_TURN = 5
-local WISP_THICKNESS = 0.018
-local WISP_LOWEST = -0.35
-local WISP_HEIGHT_STEP = 0.12
-
-local CALM_FOG_RATE = 22
-local SPIN_FOG_RATE = 45
-local FOG_BURST_SECONDS = 0.4
-
-local WHITE = { 0.94, 1, 1 }
-local ICE = { 0.55, 0.9, 1 }
-local DEEP_ICE = { 0.25, 0.66, 1 }
-local FROST_COLORS = { WHITE, ICE, DEEP_ICE }
+local CARRY = { shards = 65, mist = 45, shardSpeed = 0.25, mistSpeed = 0.15 }
+local DROP = { shards = 750, mist = 420, shardSpeed = 3.4, mistSpeed = 2.6 }
+local DROP_BURST_SECONDS = 0.16
 
 local restingHeight = nil
 local nextScanTime = 0
@@ -145,115 +100,37 @@ local function hover()
   self.setPosition(position)
 end
 
-local function around(radius, angle, height)
-  return { radius * math.cos(angle), height, radius * math.sin(angle) }
-end
-
-local function curve(pointCount, pointAt)
-  local points = {}
-  for step = 0, pointCount do
-    points[step + 1] = pointAt(step / pointCount)
-  end
-  return points
-end
-
-local function addLine(lines, points, color, thickness)
-  lines[#lines + 1] = { points = points, color = color, thickness = thickness, rotation = { 0, 0, 0 } }
-end
-
-local function addTrails(lines, turnRate)
-  local sweep = math.min(LONGEST_TRAIL, turnRate * TRAIL_SECONDS)
-  local strength = math.min(1, sweep)
-  for _, tip in ipairs(BLADE_TIPS) do
-    for layer = 1, TRAIL_LAYERS do
-      local length = sweep * layer / TRAIL_LAYERS
-      local points = curve(TRAIL_POINTS, function(fraction)
-        return around(tip.radius - 0.05 * layer * fraction, tip.angle + length * fraction, 0)
-      end)
-      addLine(lines, points, FROST_COLORS[layer], tip.width * strength / layer)
-    end
-  end
-end
-
-local function addSnowflake(lines, center, size, tumble, color)
-  local offsetX, offsetZ = size * math.cos(tumble), size * math.sin(tumble)
-  local arms = { { offsetX, 0, offsetZ }, { -offsetZ, 0, offsetX }, { 0, size, 0 } }
-  for _, arm in ipairs(arms) do
-    addLine(lines, {
-      { center[1] - arm[1], center[2] - arm[2], center[3] - arm[3] },
-      { center[1] + arm[1], center[2] + arm[2], center[3] + arm[3] },
-    }, color, FLAKE_THICKNESS)
-  end
-end
-
-local function burstStart(index, count, life)
-  return (index / count) ^ EARLY_BURST_POWER * (BURST_SECONDS - life)
-end
-
-local function addFlake(lines, index, elapsed, turned)
-  local age = (elapsed - burstStart(index, FLAKE_COUNT, FLAKE_LIFE)) / FLAKE_LIFE
-  if age <= 0 or age >= 1 then return end
-  local radius = 0.6 + 0.35 * math.sin(index) + FLAKE_FLIGHT * age
-  local angle = index * GOLDEN_ANGLE - age + turned
-  local height = FLAKE_RISE * age * (1 + math.cos(index)) - FLAKE_FALL * age * age * 0.5
-  local size = (FLAKE_SIZE + FLAKE_SIZE_VARIATION * math.sin(index * index)) * math.sin(math.pi * age)
-  addSnowflake(lines, around(radius, angle, height), size, angle + FLAKE_TUMBLE * age, FROST_COLORS[index % #FROST_COLORS + 1])
-end
-
-local function addWisp(lines, index, elapsed, turned)
-  local age = (elapsed - burstStart(index, WISP_COUNT, WISP_LIFE)) / WISP_LIFE
-  if age <= 0 or age >= 1 then return end
-  local head = index * GOLDEN_ANGLE - WISP_TURN * age + turned
-  local radius = 0.6 + 0.25 * age + 0.12 * math.cos(index)
-  local height = WISP_LOWEST + WISP_HEIGHT_STEP * index
-  local points = curve(WISP_POINTS, function(fraction)
-    return around(radius - 0.2 * fraction, head + WISP_LENGTH * fraction, height - 0.12 * fraction)
-  end)
-  addLine(lines, points, FROST_COLORS[index % #FROST_COLORS + 1], WISP_THICKNESS * math.sin(math.pi * age))
-end
-
-local function addFrostRing(lines, elapsed, turned)
-  local age = elapsed / RING_SECONDS
-  if age >= 1 then return end
-  local radius = RING_START_RADIUS + RING_GROWTH * (1 - (1 - age) ^ 2)
-  local points = curve(RING_POINTS, function(fraction)
-    local angle = fraction * FULL_TURN
-    return around(radius + RING_SPIKE_DEPTH * math.sin(RING_SPIKES * angle), angle + turned, 0)
-  end)
-  addLine(lines, points, ICE, RING_THICKNESS * (1 - age))
-end
-
-local function drawFrost(elapsed, turned, turnRate)
-  local lines = {}
-  addTrails(lines, turnRate)
-  addFrostRing(lines, elapsed, turned)
-  for index = 1, FLAKE_COUNT do
-    addFlake(lines, index, elapsed, turned)
-  end
-  for index = 1, WISP_COUNT do
-    addWisp(lines, index, elapsed, turned)
-  end
-  self.setVectorLines(lines)
-end
-
-local function setFogRate(particlesPerSecond)
+local function particleSystems()
+  local systems = {}
   for _, component in ipairs(self.getComponentsInChildren()) do
-    if component.name == "ParticleSystem" then component.set("emissionRate", particlesPerSecond) end
+    if component.name == "ParticleSystem" then systems[component.game_object.name] = component end
   end
+  return systems
+end
+
+local function throwFrost(frost, strength)
+  local systems = particleSystems()
+  if not (systems["rimearc-shards"] and systems["rimearc-mist"]) then return end
+  systems["rimearc-shards"].set("startSpeed", frost.shardSpeed)
+  systems["rimearc-shards"].set("emissionRate", frost.shards * strength)
+  systems["rimearc-mist"].set("startSpeed", frost.mistSpeed)
+  systems["rimearc-mist"].set("emissionRate", frost.mist * strength)
+end
+
+local function throwFrostWhileTurning()
+  throwFrost(CARRY, turn.speed / TURN_TOP_SPEED)
 end
 
 local function addHalfTurn()
   if turn.remaining > HALF_TURN_DEGREES then return 0 end
   turn.remaining = turn.remaining + HALF_TURN_DEGREES
-  setFogRate(SPIN_FOG_RATE)
   return HALF_TURN_DEGREES
 end
 
 local function endTurn(heading)
   turn = { remaining = 0, speed = 0 }
   self.setRotation({ 0, heading, 0 })
-  self.setVectorLines({})
-  setFogRate(CALM_FOG_RATE)
+  throwFrost(CARRY, 0)
 end
 
 local function advanceTurn(heading)
@@ -265,7 +142,7 @@ end
 
 local function startLanding(heading)
   local addedDegrees = addHalfTurn()
-  landing = { startTime = Time.time, heading = heading + addedDegrees, degrees = turn.remaining }
+  landing = { startTime = Time.time, heading = heading + addedDegrees }
 end
 
 local function finishLanding()
@@ -274,21 +151,18 @@ local function finishLanding()
   landing = nil
 end
 
-local function calmFogAfterBurst(elapsed)
-  if landing.isFogCalm or elapsed < FOG_BURST_SECONDS then return end
-  landing.isFogCalm = true
-  setFogRate(CALM_FOG_RATE)
-end
-
 local function animateLanding()
   local elapsed = Time.time - landing.startTime
   if elapsed >= BURST_SECONDS then
     finishLanding()
     return
   end
-  calmFogAfterBurst(elapsed)
   advanceTurn(landing.heading)
-  drawFrost(elapsed, math.rad(landing.degrees - turn.remaining), math.rad(turn.speed))
+  if elapsed < DROP_BURST_SECONDS then
+    throwFrost(DROP, 1)
+  else
+    throwFrostWhileTurning()
+  end
 end
 
 local function spinInPlace()
@@ -330,9 +204,7 @@ local function animateCarry()
   turnOnEnteringHex()
   if turn.remaining > TURN_REST_DEGREES then
     advanceTurn(heldHeading())
-    local lines = {}
-    addTrails(lines, math.rad(turn.speed))
-    self.setVectorLines(lines)
+    throwFrostWhileTurning()
   elseif turn.speed > 0 then
     endTurn(heldHeading())
   end
