@@ -23,14 +23,15 @@ local SPIN_INDEXES = 24
 
 local CARRY = {
   shards = { rate = 65, speed = 0.25, life = 0.4, opacity = 1 },
-  mist = { rate = 18, speed = 0.15, life = 0.35, opacity = 0.35 },
+  mist = { rate = 0, speed = 0, life = 0, opacity = 0 },
 }
 local DROP = {
   shards = { rate = 700, speed = 3.4, life = 1.2, opacity = 1 },
-  mist = { rate = 480, speed = 3, life = 1.1, opacity = 1 },
+  mist = { rate = 240, speed = 3, life = 1.1, opacity = 1 },
 }
 local COLD_WHITE = { r = 0.68, g = 0.87, b = 1 }
-local CARRIED_DUST_SHARE = 0.35
+local RESTING_FOG = { rate = 10, playback = 1.5 }
+local CARRIED_FOG = { rate = 5, playback = 7 }
 local DROP_BURST_SECONDS = 0.16
 
 local RING_SECONDS = 0.5
@@ -139,10 +140,11 @@ local function throwFrost(frost, strength)
   emit(systems["rimearc-mist"], frost.mist, strength)
 end
 
-local function showDust(share)
-  for _, material in ipairs(self.getMaterialsInChildren()) do
-    if material.name:find("rimearc-fog", 1, true) then material.set("_Color", Color(1, 1, 1, share)) end
-  end
+local function releaseFog(pace)
+  local fog = particleSystems()["rimearc-fog"]
+  if not fog then return end
+  fog.set("emissionRate", pace.rate)
+  fog.set("playbackSpeed", pace.playback)
 end
 
 local function throwFrostWhileTurning()
@@ -200,6 +202,7 @@ local function finishLanding()
   if not landing then return end
   endTurn(landing.heading)
   self.setVectorLines({})
+  releaseFog(RESTING_FOG)
   landing = nil
 end
 
@@ -223,8 +226,9 @@ local function spinInPlace()
   startLanding(self.getRotation().y)
 end
 
-local function passThroughObjects()
+local function settleWhenLoaded()
   self.getComponent("MeshCollider").set("isTrigger", true)
+  if not self.held_by_color then releaseFog(RESTING_FOG) end
 end
 
 local function hexUnder(position)
@@ -282,14 +286,13 @@ function onUpdate()
 end
 
 function onPickUp()
-  showDust(CARRIED_DUST_SHARE)
   centerOnPointer()
   finishLanding()
+  releaseFog(CARRIED_FOG)
   carriedHex = hexUnder(self.getPosition())
 end
 
 function onDrop()
-  showDust(1)
   nextScanTime = 0
   startLanding(heldHeading())
   carriedHex = nil
@@ -297,6 +300,6 @@ end
 
 function onLoad()
   self.use_gravity = false
-  Wait.condition(passThroughObjects, hasLoaded)
+  Wait.condition(settleWhenLoaded, hasLoaded)
   self.addContextMenuItem("Frost spin", spinInPlace)
 end

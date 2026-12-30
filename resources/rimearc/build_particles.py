@@ -4,26 +4,19 @@ from pathlib import Path
 import numpy as np
 import UnityPy
 from PIL import Image, ImageDraw
-from scipy import ndimage
 
 HERE = Path(__file__).resolve().parent
 RANDOM_SEED = 11
 COLD_WHITE = {"r": 0.68, "g": 0.87, "b": 1.0}
+ICE_TINT = (0.8, 0.93, 1.0)
+WHITE = {"r": 1.0, "g": 1.0, "b": 1.0}
+DEEP_ICE = {"r": 0.45, "g": 0.72, "b": 1.0}
+SMOKE_GLOW = {"r": 0.12, "g": 0.25, "b": 0.45}
+CRYSTAL_GLOW = {"r": 0.6, "g": 0.6, "b": 0.6}
 SHEET_PIXELS = 1024
 TILES = 8
 FRAME_PIXELS = SHEET_PIXELS // TILES
 UNCOMPRESSED_RGBA = 4
-
-NOISE_SCALE = 26
-NOISE_STRENGTH = 0.12
-PUFF_FADE = 3.0
-
-VEIL_TILES = 2
-VEIL_PIXELS = SHEET_PIXELS // VEIL_TILES
-VEIL_SOLID_SHARE = 0.55
-VEIL_NOISE_SCALE = 34
-VEIL_NOISE_STRENGTH = 0.22
-GRAIN = 0.1
 
 CRYSTAL_SIDES = 6
 OVERSAMPLING = 4
@@ -34,6 +27,8 @@ BRIGHT_ICE = np.array([240, 252, 255])
 
 CIRCLE_SHAPE = 10
 RANDOM_ARC = 0
+BLADE_ARC_DEGREES = 230.0
+BLADE_ARC_START = 245.0
 FACE_CAMERA = 0
 LIE_FLAT = 2
 LARGEST_SCREEN_SHARE = 10.0
@@ -43,101 +38,74 @@ BETWEEN_CONSTANTS = 3
 WHOLE_SHEET = 0
 SINGLE_ROW = 1
 WORLD_SPACE = 1
-LOCAL_SPACE = 0
 GRADIENT_END = 65535
 PARTICLE_LIMIT = 1000
 
 EFFECTS = {
     "fog": {
-        "archive": "CAB-52696d65617263466f6753706972697446",
-        "sheet": "veils",
+        "archive": "CAB-52696d65617263466f675370697269744d",
+        "sheet": "smoke",
         "facing": LIE_FLAT,
-        "space": LOCAL_SPACE,
-        "rate": 0.6,
-        "life": (7.0, 9.0),
-        "size": (3.0, 3.3),
+        "rate": 5.0,
+        "pace": 7.0,
+        "life": (3.0, 3.0),
+        "size": (0.95, 1.3),
         "speed": (0.0, 0.0),
         "gravity": 0.0,
         "drag": 0.0,
-        "radius": 0.05,
-        "thickness": 1.0,
-        "jitter": 0.14,
-        "opacity": 0.036,
-        "glow": 0.8,
-        "fade_in": 0.4,
+        "drifts": True,
+        "radius": 0.8,
+        "thickness": 0.35,
+        "jitter": 0.0,
+        "opacity": 0.09,
+        "glow": SMOKE_GLOW,
+        "first_color": DEEP_ICE,
+        "fade_in": 0.18,
         "fade_out": 0.6,
-        "prewarm": True,
     },
     "mist": {
-        "archive": "CAB-52696d656172634d69737453706972697441",
-        "sheet": "puffs",
+        "archive": "CAB-52696d656172634d69737453706972697448",
+        "sheet": "smoke",
         "facing": FACE_CAMERA,
-        "space": WORLD_SPACE,
         "rate": 0.0,
+        "pace": 1.0,
         "life": (0.2, 0.95),
         "size": (0.7, 1.25),
         "speed": (0.7, 1.0),
         "gravity": -0.02,
         "drag": 2.2,
-        "radius": 0.6,
-        "thickness": 0.5,
+        "drifts": False,
+        "radius": 0.8,
+        "thickness": 0.35,
         "jitter": 0.04,
         "opacity": 0.07,
-        "glow": 0.8,
+        "glow": SMOKE_GLOW,
+        "first_color": WHITE,
         "fade_in": 0.08,
         "fade_out": 0.3,
-        "prewarm": False,
     },
     "shards": {
-        "archive": "CAB-52696d65617263536861726473706972697441",
+        "archive": "CAB-52696d65617263536861726473706972697448",
         "sheet": "crystals",
         "facing": FACE_CAMERA,
-        "space": WORLD_SPACE,
         "rate": 0.0,
+        "pace": 1.0,
         "life": (0.25, 1.05),
         "size": (0.1, 0.27),
         "speed": (0.35, 1.0),
         "gravity": 0.12,
         "drag": 1.6,
+        "drifts": False,
         "radius": 0.85,
         "thickness": 0.35,
         "jitter": 0.06,
         "opacity": 1.0,
-        "glow": 0.6,
+        "glow": CRYSTAL_GLOW,
+        "first_color": WHITE,
         "fade_in": 0.02,
         "fade_out": 0.65,
-        "prewarm": False,
     },
 }
-
-
-def white_with_alpha(alpha):
-    pixels = np.full((*alpha.shape, 4), 255, dtype=np.uint8)
-    pixels[..., 3] = (np.clip(alpha, 0, 1) * 255).round()
-    return pixels
-
-
-def grain(random, shape):
-    return random.uniform(-GRAIN, GRAIN, shape)
-
-
-def puff_frames(random):
-    shape = (TILES * TILES, FRAME_PIXELS, FRAME_PIXELS)
-    noise = ndimage.gaussian_filter(random.standard_normal(shape), (4, NOISE_SCALE, NOISE_SCALE), mode="wrap")
-    axis = np.linspace(-1, 1, FRAME_PIXELS)
-    distance = np.hypot(*np.meshgrid(axis, axis))
-    falloff = np.clip(1 - distance**2, 0, 1) ** PUFF_FADE
-    return white_with_alpha(falloff * (1 + NOISE_STRENGTH * noise / noise.std()) + grain(random, shape) * (falloff > 0))
-
-
-def veil_frames(random):
-    shape = (VEIL_TILES * VEIL_TILES, VEIL_PIXELS, VEIL_PIXELS)
-    noise = ndimage.gaussian_filter(random.standard_normal(shape), (0, VEIL_NOISE_SCALE, VEIL_NOISE_SCALE), mode="wrap")
-    axis = np.linspace(-1, 1, VEIL_PIXELS)
-    distance = np.hypot(*np.meshgrid(axis, axis))
-    rim = np.clip((1 - distance) / (1 - VEIL_SOLID_SHARE), 0, 1)
-    clouds = 0.75 + VEIL_NOISE_STRENGTH * noise / noise.std()
-    return white_with_alpha(rim**2 * (3 - 2 * rim) * clouds + grain(random, shape) * (rim > 0))
 
 
 def crystal_corners(random):
@@ -189,17 +157,9 @@ def crystal_frames(random):
     return np.stack(rows)
 
 
-SHEETS = {"veils": veil_frames, "puffs": puff_frames, "crystals": crystal_frames}
-
-
-def tiles_of(sheet):
-    return VEIL_TILES if sheet == "veils" else TILES
-
-
-def sheet_image(name):
-    frames = SHEETS[name](np.random.default_rng(RANDOM_SEED))
-    tiles, pixels = tiles_of(name), frames.shape[1]
-    grid = frames.reshape(tiles, tiles, pixels, pixels, 4).swapaxes(1, 2)
+def crystal_sheet():
+    frames = crystal_frames(np.random.default_rng(RANDOM_SEED))
+    grid = frames.reshape(TILES, TILES, FRAME_PIXELS, FRAME_PIXELS, 4).swapaxes(1, 2)
     return Image.fromarray(grid.reshape(SHEET_PIXELS, SHEET_PIXELS, 4), "RGBA")
 
 
@@ -214,18 +174,21 @@ def set_between(curve, limits):
 
 def fade(gradient, effect):
     for key, alpha in (("key0", 0.0), ("key1", 1.0), ("key2", 1.0), ("key3", 0.0)):
-        gradient[key].update(r=1.0, g=1.0, b=1.0, a=alpha)
+        gradient[key].update(WHITE, a=alpha)
+    gradient["key0"].update(effect["first_color"])
     gradient["atime1"] = round(effect["fade_in"] * GRADIENT_END)
     gradient["atime2"] = round(effect["fade_out"] * GRADIENT_END)
 
 
-def emit_from_circle(shape, effect):
+def emit_from_blade(shape, effect):
     shape["type"] = CIRCLE_SHAPE
     shape["m_Scale"] = {"x": 1.0, "y": 1.0, "z": 1.0}
     shape["radius"]["value"] = effect["radius"]
     shape["radiusThickness"] = effect["thickness"]
     shape["randomPositionAmount"] = effect["jitter"]
     shape["arc"]["mode"] = RANDOM_ARC
+    shape["arc"]["value"] = BLADE_ARC_DEGREES
+    shape["m_Rotation"]["z"] = BLADE_ARC_START
 
 
 def start_particles(initial, effect):
@@ -238,9 +201,8 @@ def start_particles(initial, effect):
 
 
 def move_particles(particles, effect):
-    velocity, drag = particles["VelocityModule"], particles["ClampVelocityModule"]
-    for axis in "xyz":
-        set_constant(velocity[axis], 0.0)
+    particles["VelocityModule"]["enabled"] = effect["drifts"]
+    drag = particles["ClampVelocityModule"]
     drag["enabled"] = effect["drag"] > 0
     drag["dampen"] = 0.0
     drag["multiplyDragByParticleSize"] = drag["multiplyDragByParticleVelocity"] = False
@@ -248,22 +210,20 @@ def move_particles(particles, effect):
 
 
 def pick_frames(flipbook, sheet):
-    flipbook["tilesX"] = flipbook["tilesY"] = tiles_of(sheet)
     flipbook["animationType"] = SINGLE_ROW if sheet == "crystals" else WHOLE_SHEET
 
 
 def edit_particles(particles, effect):
     start_particles(particles["InitialModule"], effect)
-    emit_from_circle(particles["ShapeModule"], effect)
+    emit_from_blade(particles["ShapeModule"], effect)
     move_particles(particles, effect)
     fade(particles["ColorModule"]["gradient"]["maxGradient"], effect)
     pick_frames(particles["UVModule"], effect["sheet"])
     particles["EmissionModule"]["rateOverTime"]["scalar"] = effect["rate"]
-    particles["moveWithTransform"] = effect["space"]
-    particles["simulationSpeed"] = 1.0
-    particles["SizeModule"]["enabled"] = effect["sheet"] == "puffs"
+    particles["moveWithTransform"] = WORLD_SPACE
+    particles["simulationSpeed"] = effect["pace"]
+    particles["SizeModule"]["enabled"] = effect["sheet"] == "smoke"
     particles["lengthInSec"] = effect["life"][1]
-    particles["prewarm"] = effect["prewarm"]
 
 
 def face(renderer, effect):
@@ -282,7 +242,7 @@ def shade(material, effect):
     hide_from_highlight(material["m_SavedProperties"])
     for name, color in material["m_SavedProperties"]["m_Colors"]:
         if name == "_EmissionColor":
-            color.update(r=effect["glow"], g=effect["glow"], b=effect["glow"])
+            color.update(effect["glow"])
 
 
 def rename_emitter(game_object, effect):
@@ -315,10 +275,17 @@ def faded(sheet, opacity):
     return Image.fromarray(pixels, "RGBA")
 
 
+def ice_smoke(template_sheet):
+    pixels = np.array(template_sheet)
+    pixels[..., :3] = (pixels[..., :3] * ICE_TINT).round()
+    return Image.fromarray(pixels, "RGBA")
+
+
 def edit_texture(asset, effect):
     texture = asset.read()
+    sheet = crystal_sheet() if effect["sheet"] == "crystals" else ice_smoke(texture.image)
     texture.m_Name = effect["name"]
-    texture.set_image(faded(sheet_image(effect["sheet"]), effect["opacity"]), target_format=UNCOMPRESSED_RGBA, mipmap_count=1)
+    texture.set_image(faded(sheet, effect["opacity"]), target_format=UNCOMPRESSED_RGBA, mipmap_count=1)
     texture.save()
 
 
