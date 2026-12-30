@@ -21,9 +21,18 @@ local TURN_REST_DEGREES = 0.5
 local DEGREES_PER_SPIN_INDEX = 15
 local SPIN_INDEXES = 24
 
-local CARRY = { shards = 65, mist = 45, shardSpeed = 0.25, mistSpeed = 0.15 }
-local DROP = { shards = 750, mist = 420, shardSpeed = 3.4, mistSpeed = 2.6 }
+local CARRY = { shards = 65, mist = 45, shardSpeed = 0.25, mistSpeed = 0.15, shardLife = 0.4, mistLife = 0.35 }
+local DROP = { shards = 700, mist = 480, shardSpeed = 3.4, mistSpeed = 3, shardLife = 1.2, mistLife = 1.1 }
 local DROP_BURST_SECONDS = 0.16
+
+local RING_SECONDS = 0.5
+local RING_POINTS = 48
+local RING_START_RADIUS = 0.35
+local RING_GROWTH = 1.05
+local RING_THICKNESS = 0.05
+local RING_SPIKES = 12
+local RING_SPIKE_DEPTH = 0.12
+local PALE_ICE = { 0.8, 0.95, 1 }
 
 local restingHeight = nil
 local nextScanTime = 0
@@ -108,13 +117,17 @@ local function particleSystems()
   return systems
 end
 
+local function emit(particles, rate, speed, life)
+  if not particles then return end
+  particles.set("startSpeed", speed)
+  particles.set("startLifetime", life)
+  particles.set("emissionRate", rate)
+end
+
 local function throwFrost(frost, strength)
   local systems = particleSystems()
-  if not (systems["rimearc-shards"] and systems["rimearc-mist"]) then return end
-  systems["rimearc-shards"].set("startSpeed", frost.shardSpeed)
-  systems["rimearc-shards"].set("emissionRate", frost.shards * strength)
-  systems["rimearc-mist"].set("startSpeed", frost.mistSpeed)
-  systems["rimearc-mist"].set("emissionRate", frost.mist * strength)
+  emit(systems["rimearc-shards"], frost.shards * strength, frost.shardSpeed, frost.shardLife)
+  emit(systems["rimearc-mist"], frost.mist * strength, frost.mistSpeed, frost.mistLife)
 end
 
 local function throwFrostWhileTurning()
@@ -140,6 +153,29 @@ local function advanceTurn(heading)
   self.setRotation({ 0, heading - turn.remaining, 0 })
 end
 
+local function zigzagPoint(radius, angle)
+  local reach = radius + RING_SPIKE_DEPTH * math.sin(RING_SPIKES * angle)
+  return { reach * math.cos(angle), 0, reach * math.sin(angle) }
+end
+
+local function drawWindRing(age)
+  local radius = RING_START_RADIUS + RING_GROWTH * (1 - (1 - age) ^ 2)
+  local points = {}
+  for step = 0, RING_POINTS do
+    points[step + 1] = zigzagPoint(radius, 2 * math.pi * step / RING_POINTS)
+  end
+  local thickness = RING_THICKNESS * (1 - age)
+  self.setVectorLines({ { points = points, color = PALE_ICE, thickness = thickness, rotation = { 0, 0, 0 } } })
+end
+
+local function animateWindRing(elapsed)
+  if elapsed < RING_SECONDS then
+    drawWindRing(elapsed / RING_SECONDS)
+  else
+    self.setVectorLines({})
+  end
+end
+
 local function startLanding(heading)
   local addedDegrees = addHalfTurn()
   landing = { startTime = Time.time, heading = heading + addedDegrees }
@@ -148,6 +184,7 @@ end
 local function finishLanding()
   if not landing then return end
   endTurn(landing.heading)
+  self.setVectorLines({})
   landing = nil
 end
 
@@ -158,6 +195,7 @@ local function animateLanding()
     return
   end
   advanceTurn(landing.heading)
+  animateWindRing(elapsed)
   if elapsed < DROP_BURST_SECONDS then
     throwFrost(DROP, 1)
   else

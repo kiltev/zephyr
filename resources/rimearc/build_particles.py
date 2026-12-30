@@ -25,23 +25,19 @@ VEIL_NOISE_SCALE = 34
 VEIL_NOISE_STRENGTH = 0.22
 GRAIN = 0.1
 
-CRYSTAL_ROWS = 5
 CRYSTAL_SIDES = 6
 OVERSAMPLING = 4
 CRYSTAL_OUTLINE = 6
 LIGHT_DIRECTION = np.array([-0.45, 0.65, 0.61])
 SHADOW_ICE = np.array([70, 150, 215])
 BRIGHT_ICE = np.array([240, 252, 255])
-SNOWFLAKE_ARMS = 6
-SNOWFLAKE_REACH = 0.42
-HALO_BLUR = 4.8
-HALO_STRENGTH = 1.5
 
 CIRCLE_SHAPE = 10
 RANDOM_ARC = 0
 FACE_CAMERA = 0
 LIE_FLAT = 2
 LARGEST_SCREEN_SHARE = 10.0
+NEVER_HIGHLIGHTED = 2.0
 CONSTANT = 0
 BETWEEN_CONSTANTS = 3
 WHOLE_SHEET = 0
@@ -53,7 +49,7 @@ PARTICLE_LIMIT = 1000
 
 EFFECTS = {
     "fog": {
-        "archive": "CAB-52696d65617263466f6753706972697443",
+        "archive": "CAB-52696d65617263466f6753706972697444",
         "sheet": "veils",
         "facing": LIE_FLAT,
         "space": LOCAL_SPACE,
@@ -73,32 +69,32 @@ EFFECTS = {
         "prewarm": True,
     },
     "mist": {
-        "archive": "CAB-52696d656172634d69737453706972697436",
+        "archive": "CAB-52696d656172634d69737453706972697438",
         "sheet": "puffs",
         "facing": FACE_CAMERA,
         "space": WORLD_SPACE,
         "rate": 0.0,
-        "life": (0.5, 0.95),
-        "size": (0.45, 0.8),
+        "life": (0.2, 0.95),
+        "size": (0.7, 1.25),
         "speed": (0.7, 1.0),
         "gravity": -0.02,
         "drag": 2.2,
         "radius": 0.6,
         "thickness": 0.5,
         "jitter": 0.04,
-        "opacity": 0.06,
+        "opacity": 0.07,
         "glow": 0.8,
         "fade_in": 0.08,
         "fade_out": 0.3,
         "prewarm": False,
     },
     "shards": {
-        "archive": "CAB-52696d65617263536861726473706972697436",
+        "archive": "CAB-52696d65617263536861726473706972697438",
         "sheet": "crystals",
         "facing": FACE_CAMERA,
         "space": WORLD_SPACE,
         "rate": 0.0,
-        "life": (0.55, 1.05),
+        "life": (0.25, 1.05),
         "size": (0.1, 0.27),
         "speed": (0.35, 1.0),
         "gravity": 0.12,
@@ -184,36 +180,12 @@ def crystal_frame(corners, angle):
     return np.asarray(image.resize((FRAME_PIXELS, FRAME_PIXELS), Image.LANCZOS))
 
 
-def snowflake_lines(reach):
-    for arm in range(SNOWFLAKE_ARMS):
-        direction = np.exp(2j * np.pi * arm / SNOWFLAKE_ARMS)
-        yield 0, direction * reach
-        for share in (0.45, 0.7):
-            for side in (-1, 1):
-                start = direction * reach * share
-                yield start, start + direction * np.exp(1j * side * np.pi / 3) * reach * 0.28
-
-
-def snowflake_frame(squash):
-    side = FRAME_PIXELS * OVERSAMPLING
-    image = Image.new("L", (side, side), 0)
-    canvas = ImageDraw.Draw(image)
-    for start, end in snowflake_lines(SNOWFLAKE_REACH):
-        points = [((point.real * squash + 0.5) * side, (point.imag + 0.5) * side) for point in map(complex, (start, end))]
-        canvas.line(points, fill=255, width=4 * OVERSAMPLING)
-    sharp = np.asarray(image.resize((FRAME_PIXELS, FRAME_PIXELS), Image.LANCZOS)) / 255
-    halo = ndimage.gaussian_filter(sharp, HALO_BLUR) * HALO_STRENGTH
-    return white_with_alpha(np.maximum(sharp, halo))
-
-
 def crystal_frames(random):
-    turns = np.arange(TILES) * np.pi / TILES
+    turns = np.arange(TILES) * 2 * np.pi / TILES
     rows = []
-    for _ in range(CRYSTAL_ROWS):
+    for _ in range(TILES):
         corners = crystal_corners(random)
-        rows += [crystal_frame(corners, turn * 2) for turn in turns]
-    for _ in range(TILES - CRYSTAL_ROWS):
-        rows += [snowflake_frame(max(0.25, abs(np.cos(turn)))) for turn in turns]
+        rows += [crystal_frame(corners, turn) for turn in turns]
     return np.stack(rows)
 
 
@@ -299,7 +271,14 @@ def face(renderer, effect):
     renderer["m_MaxParticleSize"] = LARGEST_SCREEN_SHARE
 
 
-def glow(material, effect):
+def hide_from_highlight(properties):
+    properties["m_Floats"] = [
+        (name, NEVER_HIGHLIGHTED if name == "_Cutoff" else value) for name, value in properties["m_Floats"]
+    ]
+
+
+def shade(material, effect):
+    hide_from_highlight(material["m_SavedProperties"])
     for name, color in material["m_SavedProperties"]["m_Colors"]:
         if name == "_EmissionColor":
             color.update(r=effect["glow"], g=effect["glow"], b=effect["glow"])
@@ -321,7 +300,7 @@ def disable(collider, effect):
 TREE_EDITS = {
     "ParticleSystem": edit_particles,
     "ParticleSystemRenderer": face,
-    "Material": glow,
+    "Material": shade,
     "GameObject": rename_emitter,
     "AssetBundle": rename_bundle,
     "BoxCollider": disable,
