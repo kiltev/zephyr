@@ -15,19 +15,19 @@ OPAQUE_ALPHA = 250
 SPIN_RADIUS = 0.86
 ARC_DEGREES = 236
 FIRST_TIP_DEGREES = 180 + (360 - ARC_DEGREES) / 2
-STATION_DEGREES = 8
+STATION_DEGREES = 5
 STATION_SHIFT = 0.35
 SMALLEST_WIDTH = 1e-6
 RANDOM_SEED = 7
 
 BLADE_OUTER_EDGE = [
-    (0, 0.86), (30, 0.995), (60, 0.985), (65, 0.94), (73, 0.93), (79, 1), (100, 0.985), (119, 1),
+    (0, 0.86), (15, 0.945), (30, 0.995), (60, 0.985), (65, 0.94), (73, 0.93), (79, 1), (100, 0.985), (119, 1),
     (128, 0.83), (138, 0.7), (150, 0.68), (166, 0.8), (177, 0.89), (182, 0.915), (194, 0.945), (207, 0.985),
-    (236, 0.86),
+    (222, 0.94), (236, 0.86),
 ]
 BLADE_INNER_EDGE = [
     (0, 0.86), (22, 0.715), (48, 0.65), (77, 0.54), (97, 0.48), (122, 0.43), (129, 0.43), (146, 0.45), (164, 0.51),
-    (194, 0.68), (236, 0.86),
+    (194, 0.68), (205, 0.705), (216, 0.75), (226, 0.79), (236, 0.86),
 ]
 HOOK_OUTER_EDGE = [(131, 0.94), (139, 0.985), (141, 1), (153, 1), (167, 0.995), (176, 0.98), (177, 0.9), (190, 0.84)]
 HOOK_INNER_EDGE = [(131, 0.94), (145, 0.83), (149, 0.84), (156, 0.78), (168, 0.69), (181, 0.7), (190, 0.84)]
@@ -36,10 +36,12 @@ BEVEL_WIDTH = 0.095
 LARGEST_BEVEL_SHARE = 0.34
 BEVEL_HEIGHT_SHARE = 0.6
 RIDGE_POSITION = 0.6
-RIDGE_ROW = 3
+BEVEL_ROW = 2
+RIDGE_ROW = 5
+BEVEL_RELIEF = 0.32
+RIDGE_RELIEF = 0.07
+HEIGHT_RELIEF = 0.09
 SMALLEST_FACE_AREA = 1e-9
-HEIGHT_VARIATION = 0.07
-FACET_SHIFT = 0.25
 HITBOX_HALF_THICKNESS = 0.09
 
 SPINE_PIXELS = [(132, 735), (150, 620), (190, 510), (255, 400), (340, 320), (450, 265), (580, 250), (690, 262), (805, 275)]
@@ -50,16 +52,23 @@ BLADE_ACROSS_PIXELS = (-46, 46)
 HOOK_ACROSS_PIXELS = (-134, -76)
 TEXTURE_SIZE = 1024
 BLADE_TEXTURE_SHARE = 0.75
+BLADE_TEXTURE_ROWS = int(TEXTURE_SIZE * BLADE_TEXTURE_SHARE)
 BLADE = Shard(BLADE_OUTER_EDGE, BLADE_INNER_EDGE, 0.08, 0.08, 0.28, 1 - BLADE_TEXTURE_SHARE, 1)
 HOOK = Shard(HOOK_OUTER_EDGE, HOOK_INNER_EDGE, 0.068, 0.15, 0.25, 0, 1 - BLADE_TEXTURE_SHARE)
 TEXTURE_CONTRAST = 1.35
 TEXTURE_SATURATION = 1.25
 EDGE_FROST_SHARE = 0.07
-TEXTURE_ACROSS = [0, 0.25, 0.42, 0.6, 0.8, 1]
-CREASE_FROST_SHARE = 0.012
-CREASE_FROST_STRENGTH = 0.6
+TEXTURE_ACROSS = [0, 0.125, 0.25, 0.37, 0.48, 0.6, 0.73, 0.87, 1]
 EDGE_FROST_COLOR = (238, 250, 255)
 EDGE_FROST_STRENGTH = 0.85
+RELIEF_LARGEST_BLUR = 60
+FACET_RELIEF_BLUR = 12
+SURFACE_RELIEF_BLUR = 3
+RELIEF_LIMIT = 1.5
+SURFACE_RELIEF_DEPTH = 0.0035
+TYPICAL_BLADE_WIDTH = 0.4
+TEXEL_ALONG = 2 * SPIN_RADIUS * np.pi * ARC_DEGREES / 360 / TEXTURE_SIZE
+TEXEL_ACROSS = TYPICAL_BLADE_WIDTH / BLADE_TEXTURE_ROWS
 
 
 def edge_radii(edge, degrees):
@@ -85,24 +94,16 @@ def bevel_shares(widths):
     return np.minimum(LARGEST_BEVEL_SHARE, BEVEL_WIDTH / np.maximum(widths, SMALLEST_WIDTH))
 
 
-def across_rows(widths):
-    bevel = bevel_shares(widths)
-    ridge = np.full_like(widths, RIDGE_POSITION)
-    return np.stack([0 * widths, bevel, (bevel + ridge) / 2, ridge, (1 + ridge) / 2, 0 * widths + 1])
+def across_rows(widths, relief):
+    bevel = bevel_shares(widths) * (1 + BEVEL_RELIEF * relief[BEVEL_ROW])
+    ridge = RIDGE_POSITION + RIDGE_RELIEF * relief[RIDGE_ROW]
+    blade = [0 * widths, bevel / 2] + list(np.linspace(bevel, ridge, 4))
+    return np.stack(blade + list(np.linspace(ridge, 0 * widths + 1, 4))[1:])
 
 
-def height_rows(ridge_heights, inner_share):
-    gentle_middle = (1 + BEVEL_HEIGHT_SHARE) / 2
-    shares = [0, BEVEL_HEIGHT_SHARE, gentle_middle, 1, (1 + inner_share) / 2, inner_share]
-    return np.outer(shares, ridge_heights)
-
-
-def roughen(rows, random):
-    rough = rows.copy()
-    gaps = np.diff(rows, axis=0)
-    for row in (2, 4):
-        rough[row] += gaps[row] * random.uniform(-FACET_SHIFT, FACET_SHIFT, rows.shape[1])
-    return rough
+def height_rows(ridge_heights, inner_share, relief):
+    shares = [0, BEVEL_HEIGHT_SHARE / 2, *np.linspace(BEVEL_HEIGHT_SHARE, 1, 4), *np.linspace(1, inner_share, 4)[1:]]
+    return np.outer(shares, ridge_heights) * (1 + HEIGHT_RELIEF * relief)
 
 
 def footprint(degrees, radii):
@@ -138,9 +139,8 @@ def wall_faces(upper, lower, border):
     return np.concatenate([first, np.stack([upper[start], lower[end], lower[start]], axis=1)])
 
 
-def surface(ground, heights, side, random):
-    rough_heights = heights * random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, heights.shape)
-    return np.dstack([ground[..., 0], side * rough_heights, ground[..., 1]]).reshape(-1, 3)
+def surface(ground, heights, side):
+    return np.dstack([ground[..., 0], side * heights, ground[..., 1]]).reshape(-1, 3)
 
 
 def ridge_heights(shard, along):
@@ -148,13 +148,31 @@ def ridge_heights(shard, along):
     return shard.half_thickness * (shard.end_share + (1 - shard.end_share) * middle)
 
 
-def surface_grid(shard, random):
+def texture_rows(shard, across, level_across):
+    texture_across = [np.interp(column, level, TEXTURE_ACROSS) for column, level in zip(across.T, level_across.T)]
+    return shard.texture_top - np.transpose(texture_across) * (shard.texture_top - shard.texture_bottom)
+
+
+def relief_at(relief, along, rows):
+    pixels = [(1 - rows) * (TEXTURE_SIZE - 1), along * (TEXTURE_SIZE - 1)]
+    return ndimage.map_coordinates(relief, pixels, order=1, mode="nearest")
+
+
+def relief_across(shard, relief, along, widths):
+    level_across = across_rows(widths, np.zeros_like(along))
+    level_relief = relief_at(relief, along, texture_rows(shard, level_across, level_across))
+    across = across_rows(widths, level_relief)
+    return across, texture_rows(shard, across, level_across)
+
+
+def surface_grid(shard, relief, random):
     degrees = stations(shard.outer_edge, shard.inner_edge, random)
     outer, inner = edge_radii(shard.outer_edge, degrees), edge_radii(shard.inner_edge, degrees)
-    across = roughen(across_rows(outer - inner), random)
-    along = np.broadcast_to((degrees - degrees[0]) / np.ptp(degrees), across.shape)
+    along = np.tile((degrees - degrees[0]) / np.ptp(degrees), (len(TEXTURE_ACROSS), 1))
+    across, rows = relief_across(shard, relief, along, outer - inner)
     ground = footprint(degrees, outer - across * (outer - inner))
-    return ground, along, across, height_rows(ridge_heights(shard, along[0]), shard.inner_share)
+    heights = height_rows(ridge_heights(shard, along[0]), shard.inner_share, relief_at(relief, along, rows))
+    return ground, heights, np.stack([along, rows], axis=-1)
 
 
 def inside_points(faces, ridge, wall_count):
@@ -165,17 +183,15 @@ def inside_points(faces, ridge, wall_count):
     return inside
 
 
-def shard_mesh(shard, random):
-    ground, along, across, heights = surface_grid(shard, random)
-    upper, lower = (surface(ground, heights, side, random) for side in (1, -1))
-    triangles, border = grid_triangles(*across.shape, random), rim(*across.shape)
+def shard_mesh(shard, relief, random):
+    ground, heights, texture = surface_grid(shard, relief, random)
+    upper, lower = (surface(ground, heights, side) for side in (1, -1))
+    triangles, border = grid_triangles(*heights.shape, random), rim(*heights.shape)
     walls = wall_faces(upper, lower, border)
     faces = np.concatenate([upper[triangles], lower[triangles], walls])
-    rows = shard.texture_top - np.outer(TEXTURE_ACROSS, np.ones(across.shape[1])) * (shard.texture_top - shard.texture_bottom)
-    texture = np.stack([along, rows], axis=-1).reshape(-1, 2)
     corners = np.concatenate([triangles, triangles, wall_corners(border)])
     ridge = np.insert(ground[RIDGE_ROW], 1, 0, axis=1)
-    return faces, texture[corners], inside_points(faces, ridge, len(walls))
+    return faces, texture.reshape(-1, 2)[corners], inside_points(faces, ridge, len(walls))
 
 
 def face_outward(corners, center):
@@ -198,8 +214,8 @@ def flat_shaded_obj(faces, texture_coordinates, center):
     return "\n".join(lines) + "\n"
 
 
-def blade_obj(shards, random):
-    faces, texture, inside = (np.concatenate(parts) for parts in zip(*(shard_mesh(shard, random) for shard in shards)))
+def blade_obj(shards, relief, random):
+    faces, texture, inside = (np.concatenate(parts) for parts in zip(*(shard_mesh(shard, relief, random) for shard in shards)))
     area = np.linalg.norm(np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0]), axis=1)
     is_visible = area > SMALLEST_FACE_AREA
     return flat_shaded_obj(faces[is_visible], texture[is_visible], inside[is_visible])
@@ -250,10 +266,19 @@ def texture_strip(art_colors, rows, *placement):
     across, along = np.meshgrid(np.linspace(0, 1, rows), np.linspace(0, 1, TEXTURE_SIZE), indexing="ij")
     pixels = art_positions(along, across, *placement)
     coordinates = [pixels[..., 1], pixels[..., 0]]
-    colors = np.dstack([ndimage.map_coordinates(art_colors[..., band], coordinates, order=1, mode="nearest") for band in range(3)])
-    edge = np.exp(-across / EDGE_FROST_SHARE) * EDGE_FROST_STRENGTH
-    crease = np.exp(-np.abs(across - TEXTURE_ACROSS[1]) / CREASE_FROST_SHARE) * CREASE_FROST_STRENGTH
-    frost = np.maximum(edge, crease)[..., None]
+    return np.dstack([ndimage.map_coordinates(art_colors[..., band], coordinates, order=1, mode="nearest") for band in range(3)])
+
+
+def relief_of(colors, smallest_blur):
+    brightness = colors.mean(axis=2)
+    detail = ndimage.gaussian_filter(brightness, smallest_blur) - ndimage.gaussian_filter(brightness, RELIEF_LARGEST_BLUR)
+    return np.clip(detail / detail.std(), -RELIEF_LIMIT, RELIEF_LIMIT)
+
+
+def frosted(colors, relief):
+    across = np.broadcast_to(np.linspace(0, 1, len(colors))[:, None], relief.shape)
+    depth = EDGE_FROST_SHARE * (0.5 + np.clip(relief, 0, 1))
+    frost = (np.exp(-across / depth) * EDGE_FROST_STRENGTH)[..., None]
     return colors * (1 - frost) + np.array(EDGE_FROST_COLOR) * frost
 
 
@@ -265,19 +290,32 @@ def vivid_art():
     return np.asarray(vivid, dtype=float)
 
 
-def ice_texture():
+def ice_colors():
     colors = vivid_art()
-    blade_rows = int(TEXTURE_SIZE * BLADE_TEXTURE_SHARE)
-    blade = texture_strip(colors, blade_rows, *BLADE_ART_POSITIONS, BLADE_ACROSS_PIXELS)
-    hook = texture_strip(colors, TEXTURE_SIZE - blade_rows, *HOOK_ART_POSITIONS, HOOK_ACROSS_PIXELS)
-    return Image.fromarray(np.concatenate([blade, hook]).clip(0, 255).astype(np.uint8))
+    blade = texture_strip(colors, BLADE_TEXTURE_ROWS, *BLADE_ART_POSITIONS, BLADE_ACROSS_PIXELS)
+    hook = texture_strip(colors, TEXTURE_SIZE - BLADE_TEXTURE_ROWS, *HOOK_ART_POSITIONS, HOOK_ACROSS_PIXELS)
+    return np.concatenate([blade, hook])
+
+
+def color_image(colors, relief):
+    strips = zip(np.split(colors, [BLADE_TEXTURE_ROWS]), np.split(relief, [BLADE_TEXTURE_ROWS]))
+    return Image.fromarray(np.concatenate([frosted(*strip) for strip in strips]).clip(0, 255).astype(np.uint8))
+
+
+def normal_image(relief):
+    down, right = np.gradient(relief * SURFACE_RELIEF_DEPTH, TEXEL_ACROSS, TEXEL_ALONG)
+    normals = np.dstack([-right, down, np.ones_like(relief)])
+    normals /= np.linalg.norm(normals, axis=2, keepdims=True)
+    return Image.fromarray(((normals + 1) / 2 * 255).round().astype(np.uint8))
 
 
 def build():
-    random = np.random.default_rng(RANDOM_SEED)
-    (HERE / "model.obj").write_text(blade_obj([BLADE, HOOK], random))
+    colors = ice_colors()
+    relief = relief_of(colors, FACET_RELIEF_BLUR)
+    (HERE / "model.obj").write_text(blade_obj([BLADE, HOOK], relief, np.random.default_rng(RANDOM_SEED)))
     (HERE / "hitbox.obj").write_text(hitbox_obj(BLADE))
-    ice_texture().save(HERE / "texture.png", optimize=True)
+    color_image(colors, relief).save(HERE / "texture.png", optimize=True)
+    normal_image(relief_of(colors, SURFACE_RELIEF_BLUR)).save(HERE / "normal.png", optimize=True)
 
 
 if __name__ == "__main__":
