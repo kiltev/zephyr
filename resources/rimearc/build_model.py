@@ -10,10 +10,12 @@ HERE = Path(__file__).resolve().parent
 ART = HERE.parents[1] / "solo_item" / "icon.png"
 OPAQUE_ALPHA = 250
 SPIN_DIAMETER = 1.72
-HALF_THICKNESS = 0.045
-HITBOX_HALF_THICKNESS = 0.08
-BEVEL_PIXELS = 30
-BEVEL_HEIGHT_SHARE = 0.75
+HALF_THICKNESS = 0.075
+HITBOX_HALF_THICKNESS = 0.09
+TAPER_POWER = 1.3
+FULL_THICKNESS_DEPTH = 42
+SPINE_TAPER_POWER = 0.6
+TIP_THICKNESS_SHARE = 0.35
 RIDGE_SEARCH_PIXELS = 25
 RIDGE_TOLERANCE = 0.95
 RIDGE_SPACING_PIXELS = 14
@@ -22,15 +24,18 @@ EDGE_FROST_COLOR = (238, 250, 255)
 EDGE_FROST_STRENGTH = 0.85
 SPINE_PIXELS = [(132, 735), (150, 620), (190, 510), (255, 400), (340, 320), (450, 265), (580, 250), (690, 262), (805, 275)]
 SPINE_SAMPLES = 2000
-BEND_DEGREES = 135
-ELBOW_SHARE = 0.55
-BLADE_WIDENING = 1.05
+BEND_DEGREES = 200
+CRESCENT_HALF_WIDTH_PIXELS = 100
+TIP_HALF_WIDTH_PIXELS = 8
+WIDEST_STRETCH = 2.2
+WIDTH_WINDOW = 0.06
+WIDTH_SMOOTHING = 0.04
 CIRCLE_ITERATIONS = 5000
 OUTLINE_TOLERANCE_PIXELS = 2.5
 OUTLINE_STEP_PIXELS = 22
 FACET_SPACING_PIXELS = 34
-FACET_BEVEL_CLEARANCE_PIXELS = 10
-HEIGHT_VARIATION = 0.12
+FACET_CLEARANCE_PIXELS = 14
+HEIGHT_VARIATION = 0.06
 TEXTURE_SIZE = 1024
 TEXTURE_CONTRAST = 1.35
 TEXTURE_SATURATION = 1.25
@@ -105,20 +110,16 @@ def scatter(allowed, spacing, random):
     return chosen
 
 
-def bevel_lines(depth):
-    regions, count = ndimage.label(depth > BEVEL_PIXELS)
-    outlines = [trace_outline(regions == region) for region in range(1, count + 1)]
-    return np.vstack([subdivide(simplify_loop(outline)) for outline in outlines if len(outline) > OUTLINE_STEP_PIXELS])
-
-
-def narrow_ridges(depth):
-    is_crest = depth >= RIDGE_TOLERANCE * ndimage.maximum_filter(depth, RIDGE_SEARCH_PIXELS)
-    return is_crest & (depth > 2) & (depth < BEVEL_PIXELS)
+def is_ridge(depth):
+    crest = depth >= RIDGE_TOLERANCE * ndimage.maximum_filter(depth, RIDGE_SEARCH_PIXELS)
+    return crest & (depth > 2)
 
 
 def surface_points(depth, random):
-    flats = scatter(depth > BEVEL_PIXELS + FACET_BEVEL_CLEARANCE_PIXELS, FACET_SPACING_PIXELS, random)
-    return np.vstack([bevel_lines(depth), scatter(narrow_ridges(depth), RIDGE_SPACING_PIXELS, random), flats])
+    ridge = is_ridge(depth)
+    to_ridge = ndimage.distance_transform_edt(~ridge)
+    slopes = (depth > FACET_CLEARANCE_PIXELS) & (to_ridge > FACET_CLEARANCE_PIXELS)
+    return np.vstack([scatter(ridge, RIDGE_SPACING_PIXELS, random), scatter(slopes, FACET_SPACING_PIXELS, random)])
 
 
 def triangulate(points, mask):
@@ -128,13 +129,23 @@ def triangulate(points, mask):
     return triangles[inside]
 
 
+def middle_share(points):
+    _, nearest = cKDTree(sampled_spine()).query(points)
+    return np.sin(np.pi * nearest / (SPINE_SAMPLES - 1))
+
+
+def ridge_heights(ridge_depths, points):
+    along = TIP_THICKNESS_SHARE + (1 - TIP_THICKNESS_SHARE) * middle_share(points) ** SPINE_TAPER_POWER
+    return HALF_THICKNESS * along * np.minimum(1, ridge_depths / FULL_THICKNESS_DEPTH)
+
+
 def blade_heights(depth, points, outline_count, random):
-    depths = sample(depth, points)
-    bevel = np.minimum(depths / BEVEL_PIXELS, 1) * BEVEL_HEIGHT_SHARE
-    crown = np.maximum(depths - BEVEL_PIXELS, 0) / (depth.max() - BEVEL_PIXELS) * (1 - BEVEL_HEIGHT_SHARE)
-    heights = (bevel + crown) * HALF_THICKNESS
-    is_flat = depths > BEVEL_PIXELS + FACET_BEVEL_CLEARANCE_PIXELS / 2
-    heights[is_flat] *= random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, is_flat.sum())
+    ridge = np.argwhere(is_ridge(depth))
+    _, nearest = cKDTree(ridge[:, ::-1]).query(points)
+    ridge_depths = depth[tuple(ridge[nearest].T)]
+    taper = np.minimum(1, sample(depth, points) / ridge_depths) ** TAPER_POWER
+    heights = ridge_heights(ridge_depths, points) * taper
+    heights *= random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, len(points))
     heights[:outline_count] = 0
     return heights
 
@@ -156,22 +167,46 @@ def headings_along(line):
     return np.unwrap(np.arctan2(*np.gradient(line, axis=0).T[::-1]))
 
 
-def boomerang_spine(lengths, original_headings):
+def crescent_spine(lengths, original_headings):
     fraction = lengths / lengths[-1]
-    elbow = fraction - np.sin(2 * np.pi * fraction) / (2 * np.pi)
     turn = np.radians(BEND_DEGREES) * np.sign(original_headings[-1] - original_headings[0])
-    headings = turn * ((1 - ELBOW_SHARE) * fraction + ELBOW_SHARE * elbow)
+    headings = turn * fraction
     steps = np.gradient(lengths)[:, None] * np.column_stack([np.cos(headings), np.sin(headings)])
     return np.cumsum(steps, axis=0), headings
 
 
-def bend_into_boomerang(points):
+def outline_half_widths(positions, across):
+    window = int(WIDTH_WINDOW * SPINE_SAMPLES)
+    reach = np.zeros(SPINE_SAMPLES)
+    np.maximum.at(reach, positions, across)
+    widest = ndimage.maximum_filter1d(reach, 2 * window + 1, mode="nearest")
+    return ndimage.gaussian_filter1d(widest, WIDTH_SMOOTHING * SPINE_SAMPLES, mode="nearest")
+
+
+def crescent_half_widths():
+    middle = np.sin(np.linspace(0, np.pi, SPINE_SAMPLES))
+    return TIP_HALF_WIDTH_PIXELS + (CRESCENT_HALF_WIDTH_PIXELS - TIP_HALF_WIDTH_PIXELS) * middle
+
+
+def stretch_to_crescent(positions, across, outline_count):
+    stretched = across.copy()
+    for side in (-1, 1):
+        outline_reach = np.maximum(0, side * across[:outline_count])
+        current = outline_half_widths(positions[:outline_count], outline_reach)
+        stretch = np.minimum(WIDEST_STRETCH, crescent_half_widths() / np.maximum(current, 1))
+        on_side = side * across > 0
+        stretched[on_side] *= stretch[positions[on_side]]
+    return stretched
+
+
+def bend_into_crescent(points, outline_count):
     spine = sampled_spine()
     headings = headings_along(spine)
-    bent_spine, bent_headings = boomerang_spine(arc_lengths(spine), headings)
+    bent_spine, bent_headings = crescent_spine(arc_lengths(spine), headings)
     _, nearest = cKDTree(spine).query(points)
     offsets = points - spine[nearest]
-    across = np.einsum("ij,ij->i", offsets, left_normals(headings)[nearest]) * BLADE_WIDENING
+    across = np.einsum("ij,ij->i", offsets, left_normals(headings)[nearest])
+    across = stretch_to_crescent(nearest, across, outline_count)
     along = np.einsum("ij,ij->i", offsets, left_normals(headings - np.pi / 2)[nearest])
     sideways = left_normals(bent_headings)[nearest] * across[:, None]
     return bent_spine[nearest] + sideways + left_normals(bent_headings - np.pi / 2)[nearest] * along[:, None]
@@ -248,7 +283,7 @@ def build():
     outline = subdivide(simplify_loop(trace_outline(mask)))
     points = np.vstack([outline, surface_points(depth, random)])
     heights = [blade_heights(depth, points, len(outline), random) for _ in range(2)]
-    footprint = to_model_space(bend_into_boomerang(points))
+    footprint = to_model_space(bend_into_crescent(points, len(outline)))
     (HERE / "model.obj").write_text(blade_obj(points, triangulate(points, mask), heights, footprint, art.size))
     (HERE / "hitbox.obj").write_text(hitbox_obj(footprint))
     ice_texture(art, mask, depth).save(HERE / "texture.png", optimize=True)

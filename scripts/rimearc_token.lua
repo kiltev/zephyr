@@ -10,21 +10,34 @@ local GLIDE_RATE = 9
 local SETTLED_DISTANCE = 0.004
 local DRIFT_SPEED = 0.001
 
-local SPIN_SECONDS = 2.6
+local SPIN_SECONDS = 1.5
+local SPIN_ATTACK = 0.08
+local SPIN_DECAY_POWER = 3
 local SPIN_DEGREES = 1080
 local FULL_TURN = 2 * math.pi
 
+local FLAT_TOP_HEXES = 2
+local CARRY_DEGREES_PER_HEX = 180
+local CARRY_EASE_RATE = 7
+local CARRY_TOP_SPEED = 1080
+local CARRY_SPEED_RESPONSE = 30
+local CARRY_REST_DEGREES = 0.5
+local DEGREES_PER_SPIN_INDEX = 15
+local SPIN_INDEXES = 24
+
 local BLADE_TIPS = {
-  { radius = 0.86, angle = math.rad(85), width = 0.05 },
-  { radius = 0.86, angle = math.rad(-94), width = 0.05 },
-  { radius = 0.81, angle = math.rad(117), width = 0.04 },
+  { radius = 0.86, angle = math.rad(88), width = 0.05 },
+  { radius = 0.86, angle = math.rad(-87), width = 0.05 },
+  { radius = 0.85, angle = math.rad(122), width = 0.04 },
 }
 local TRAIL_SECONDS = 0.16
+local LONGEST_TRAIL = 2.4
 local TRAIL_LAYERS = 3
 local TRAIL_POINTS = 10
 
 local FLAKE_COUNT = 16
-local FLAKE_LIFE = 1.1
+local FLAKE_LIFE = 0.8
+local EARLY_BURST_POWER = 1.6
 local FLAKE_SIZE = 0.05
 local FLAKE_SIZE_VARIATION = 0.035
 local FLAKE_THICKNESS = 0.012
@@ -34,7 +47,7 @@ local FLAKE_FALL = 1.1
 local FLAKE_TUMBLE = 3
 local GOLDEN_ANGLE = 2.4
 
-local RING_SECONDS = 0.7
+local RING_SECONDS = 0.45
 local RING_POINTS = 36
 local RING_START_RADIUS = 0.35
 local RING_GROWTH = 0.55
@@ -43,7 +56,7 @@ local RING_SPIKES = 12
 local RING_SPIKE_DEPTH = 0.06
 
 local WISP_COUNT = 5
-local WISP_LIFE = 1.2
+local WISP_LIFE = 0.75
 local WISP_POINTS = 14
 local WISP_LENGTH = 1.5
 local WISP_TURN = 5
@@ -52,7 +65,8 @@ local WISP_LOWEST = -0.35
 local WISP_HEIGHT_STEP = 0.12
 
 local CALM_FOG_RATE = 8
-local SPIN_FOG_RATE = 16
+local SPIN_FOG_RATE = 34
+local FOG_BURST_SECONDS = 0.5
 
 local WHITE = { 0.94, 1, 1 }
 local ICE = { 0.55, 0.9, 1 }
@@ -62,6 +76,7 @@ local FROST_COLORS = { WHITE, ICE, DEEP_ICE }
 local restingHeight = nil
 local nextScanTime = 0
 local spin = nil
+local carry = nil
 
 local function isUnder(bounds, position)
   local reachX = math.max(HEX_REACH, bounds.size.x / 2)
@@ -149,7 +164,7 @@ local function addLine(lines, points, color, thickness)
 end
 
 local function addTrails(lines, turnRate)
-  local sweep = turnRate * TRAIL_SECONDS
+  local sweep = math.min(LONGEST_TRAIL, turnRate * TRAIL_SECONDS)
   local strength = math.min(1, sweep)
   for _, tip in ipairs(BLADE_TIPS) do
     for layer = 1, TRAIL_LAYERS do
@@ -173,8 +188,12 @@ local function addSnowflake(lines, center, size, tumble, color)
   end
 end
 
+local function burstStart(index, count, life)
+  return (index / count) ^ EARLY_BURST_POWER * (SPIN_SECONDS - life)
+end
+
 local function addFlake(lines, index, elapsed, turned)
-  local age = (elapsed - index * (SPIN_SECONDS - FLAKE_LIFE) / FLAKE_COUNT) / FLAKE_LIFE
+  local age = (elapsed - burstStart(index, FLAKE_COUNT, FLAKE_LIFE)) / FLAKE_LIFE
   if age <= 0 or age >= 1 then return end
   local radius = 0.6 + 0.35 * math.sin(index) + FLAKE_FLIGHT * age
   local angle = index * GOLDEN_ANGLE - age + turned
@@ -184,7 +203,7 @@ local function addFlake(lines, index, elapsed, turned)
 end
 
 local function addWisp(lines, index, elapsed, turned)
-  local age = (elapsed - index * (SPIN_SECONDS - WISP_LIFE) / WISP_COUNT) / WISP_LIFE
+  local age = (elapsed - burstStart(index, WISP_COUNT, WISP_LIFE)) / WISP_LIFE
   if age <= 0 or age >= 1 then return end
   local head = index * GOLDEN_ANGLE - WISP_TURN * age + turned
   local radius = 0.6 + 0.25 * age + 0.12 * math.cos(index)
@@ -233,10 +252,34 @@ local function stopSpin()
   spin = nil
 end
 
-local function startSpin()
+local function startSpin(landingHeading)
   stopSpin()
   setFogRate(SPIN_FOG_RATE)
-  spin = { startTime = Time.time, heading = self.getRotation().y }
+  local heading = self.getRotation().y
+  local correction = (landingHeading - heading) % 360
+  spin = { startTime = Time.time, startHeading = heading, heading = landingHeading, degrees = SPIN_DEGREES + correction }
+end
+
+local function spinInPlace()
+  startSpin(spin and spin.heading or self.getRotation().y)
+end
+
+local function spinSpeed(progress)
+  if progress < SPIN_ATTACK then return progress / SPIN_ATTACK end
+  return ((1 - progress) / (1 - SPIN_ATTACK)) ^ SPIN_DECAY_POWER
+end
+
+local function spinArea(progress)
+  if progress < SPIN_ATTACK then return progress ^ 2 / (2 * SPIN_ATTACK) end
+  local decayArea = (1 - SPIN_ATTACK) / (SPIN_DECAY_POWER + 1)
+  local remaining = (1 - progress) / (1 - SPIN_ATTACK)
+  return SPIN_ATTACK / 2 + decayArea * (1 - remaining ^ (SPIN_DECAY_POWER + 1))
+end
+
+local function calmFogAfterBurst(elapsed)
+  if spin.isFogCalm or elapsed < FOG_BURST_SECONDS then return end
+  spin.isFogCalm = true
+  setFogRate(CALM_FOG_RATE)
 end
 
 local function animateSpin()
@@ -245,10 +288,12 @@ local function animateSpin()
     stopSpin()
     return
   end
-  local remaining = 1 - elapsed / SPIN_SECONDS
-  local turnedDegrees = SPIN_DEGREES * (1 - remaining ^ 2)
-  local turnRate = math.rad(2 * SPIN_DEGREES * remaining / SPIN_SECONDS)
-  self.setRotation({ 0, spin.heading + turnedDegrees, 0 })
+  calmFogAfterBurst(elapsed)
+  local progress = elapsed / SPIN_SECONDS
+  local degreesPerArea = spin.degrees / spinArea(1)
+  local turnedDegrees = degreesPerArea * spinArea(progress)
+  local turnRate = math.rad(degreesPerArea * spinSpeed(progress) / SPIN_SECONDS)
+  self.setRotation({ 0, spin.startHeading + turnedDegrees, 0 })
   drawFrost(elapsed, math.rad(turnedDegrees), turnRate)
 end
 
@@ -256,27 +301,97 @@ local function passThroughObjects()
   self.getComponent("MeshCollider").set("isTrigger", true)
 end
 
-function onUpdate()
-  if self.held_by_color or self.getLock() or self.isSmoothMoving() then return end
-  hover()
-  if spin then animateSpin() end
+local function hexUnder(position)
+  local across, along = position.x, position.z
+  if Grid.type == FLAT_TOP_HEXES then across, along = along, across end
+  local size = Grid.sizeX / 2
+  local column = (across * math.sqrt(3) - along) / 3 / size
+  local row = along * 2 / 3 / size
+  local nearestColumn, nearestRow = math.floor(column + 0.5), math.floor(row + 0.5)
+  local columnRest, rowRest = column - nearestColumn, row - nearestRow
+  if math.abs(columnRest) >= math.abs(rowRest) then
+    return math.floor(nearestColumn + columnRest + rowRest / 2 + 0.5) .. "," .. nearestRow
+  end
+  return nearestColumn .. "," .. math.floor(nearestRow + rowRest + columnRest / 2 + 0.5)
 end
 
-function onPickUp()
-  stopSpin()
+local function startCarry()
+  carry = { hex = hexUnder(self.getPosition()), remaining = 0, speed = 0 }
 end
 
-function onDrop()
-  nextScanTime = 0
-  startSpin()
+local function heldHeading()
+  return self.held_spin_index * DEGREES_PER_SPIN_INDEX
+end
+
+local function pushOnEnteringHex()
+  local hex = hexUnder(self.getPosition())
+  if hex == carry.hex then return end
+  carry.hex = hex
+  if carry.remaining > CARRY_DEGREES_PER_HEX then return end
+  if carry.remaining == 0 then setFogRate(SPIN_FOG_RATE) end
+  carry.remaining = carry.remaining + CARRY_DEGREES_PER_HEX
+  local indexesPerHex = CARRY_DEGREES_PER_HEX / DEGREES_PER_SPIN_INDEX
+  self.held_spin_index = (self.held_spin_index + indexesPerHex) % SPIN_INDEXES
+end
+
+local function settleCarried()
+  carry.remaining, carry.speed = 0, 0
+  self.setRotation({ 0, heldHeading(), 0 })
+  self.setVectorLines({})
+  setFogRate(CALM_FOG_RATE)
+end
+
+local function turnCarried()
+  local wantedSpeed = math.min(CARRY_TOP_SPEED, carry.remaining * CARRY_EASE_RATE)
+  carry.speed = carry.speed + (wantedSpeed - carry.speed) * math.min(1, CARRY_SPEED_RESPONSE * Time.delta_time)
+  carry.remaining = math.max(0, carry.remaining - carry.speed * Time.delta_time)
+  self.setRotation({ 0, heldHeading() - carry.remaining, 0 })
+  local lines = {}
+  addTrails(lines, math.rad(carry.speed))
+  self.setVectorLines(lines)
+end
+
+local function animateCarry()
+  pushOnEnteringHex()
+  if carry.remaining > CARRY_REST_DEGREES then
+    turnCarried()
+  elseif carry.remaining > 0 or carry.speed > 0 then
+    settleCarried()
+  end
+end
+
+local function centerOnPointer()
+  self.held_position_offset = { 0, self.held_position_offset.y, 0 }
 end
 
 local function hasLoaded()
   return not self.spawning and not self.loading_custom
 end
 
+function onUpdate()
+  if self.held_by_color then
+    if carry then animateCarry() end
+    return
+  end
+  if self.getLock() or self.isSmoothMoving() then return end
+  hover()
+  if spin then animateSpin() end
+end
+
+function onPickUp()
+  centerOnPointer()
+  stopSpin()
+  startCarry()
+end
+
+function onDrop()
+  nextScanTime = 0
+  startSpin(heldHeading())
+  carry = nil
+end
+
 function onLoad()
   self.use_gravity = false
   Wait.condition(passThroughObjects, hasLoaded)
-  self.addContextMenuItem("Frost spin", startSpin)
+  self.addContextMenuItem("Frost spin", spinInPlace)
 end
