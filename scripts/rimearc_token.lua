@@ -1,6 +1,6 @@
 local FIGURE_TAGS = { "Character", "Enemy", "Summon" }
 local HEX_REACH = 0.6
-local GAP_ABOVE_FIGURE = 0.3
+local GAP_ABOVE_FIGURE = 0.12
 local GAP_ABOVE_SURFACE = 0.18
 local SURFACE_SEARCH_LIFT = 0.3
 local SURFACE_SEARCH_DEPTH = 50
@@ -71,8 +71,9 @@ end
 
 local function figureTop(figure, position)
   if figure.held_by_color then return nil end
-  local bounds = figure.getBounds()
-  return isUnder(bounds, position) and bounds.center.y + bounds.size.y / 2 or nil
+  if not isUnder(figure.getBounds(), position) then return nil end
+  local visible = figure.getVisualBoundsNormalized()
+  return visible.center.y + visible.size.y / 2
 end
 
 local function highestFigureTop(position)
