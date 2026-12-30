@@ -23,8 +23,8 @@ local DEGREES_PER_SPIN_INDEX = 15
 local SPIN_INDEXES = 24
 
 local BLADE_TIPS = {
-  { radius = 0.86, angle = math.rad(85), width = 0.05 },
-  { radius = 0.86, angle = math.rad(-84), width = 0.05 },
+  { radius = 0.86, angle = math.rad(72), width = 0.05 },
+  { radius = 0.86, angle = math.rad(-72), width = 0.05 },
   { radius = 0.85, angle = math.rad(-150), width = 0.04 },
 }
 local TRAIL_SECONDS = 0.16
