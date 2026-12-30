@@ -49,7 +49,7 @@ PARTICLE_LIMIT = 1000
 
 EFFECTS = {
     "fog": {
-        "archive": "CAB-52696d65617263466f6753706972697445",
+        "archive": "CAB-52696d65617263466f6753706972697446",
         "sheet": "veils",
         "facing": LIE_FLAT,
         "space": LOCAL_SPACE,
@@ -69,7 +69,7 @@ EFFECTS = {
         "prewarm": True,
     },
     "mist": {
-        "archive": "CAB-52696d656172634d69737453706972697439",
+        "archive": "CAB-52696d656172634d69737453706972697441",
         "sheet": "puffs",
         "facing": FACE_CAMERA,
         "space": WORLD_SPACE,
@@ -89,7 +89,7 @@ EFFECTS = {
         "prewarm": False,
     },
     "shards": {
-        "archive": "CAB-52696d65617263536861726473706972697439",
+        "archive": "CAB-52696d65617263536861726473706972697441",
         "sheet": "crystals",
         "facing": FACE_CAMERA,
         "space": WORLD_SPACE,
@@ -233,7 +233,7 @@ def start_particles(initial, effect):
     set_between(initial["startSize"], effect["size"])
     set_between(initial["startSpeed"], effect["speed"])
     set_constant(initial["gravityModifier"], effect["gravity"])
-    initial["startColor"]["maxColor"].update(COLD_WHITE, a=effect["opacity"])
+    initial["startColor"]["maxColor"].update(COLD_WHITE, a=1.0)
     initial["maxNumParticles"] = PARTICLE_LIMIT
 
 
@@ -309,10 +309,16 @@ TREE_EDITS = {
 }
 
 
+def faded(sheet, opacity):
+    pixels = np.array(sheet)
+    pixels[..., 3] = (pixels[..., 3] * opacity).round()
+    return Image.fromarray(pixels, "RGBA")
+
+
 def edit_texture(asset, effect):
     texture = asset.read()
     texture.m_Name = effect["name"]
-    texture.set_image(sheet_image(effect["sheet"]), target_format=UNCOMPRESSED_RGBA, mipmap_count=1)
+    texture.set_image(faded(sheet_image(effect["sheet"]), effect["opacity"]), target_format=UNCOMPRESSED_RGBA, mipmap_count=1)
     texture.save()
 
 

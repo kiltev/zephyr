@@ -23,11 +23,11 @@ local SPIN_INDEXES = 24
 
 local CARRY = {
   shards = { rate = 65, speed = 0.25, life = 0.4, opacity = 1 },
-  mist = { rate = 18, speed = 0.15, life = 0.35, opacity = 0.025 },
+  mist = { rate = 18, speed = 0.15, life = 0.35, opacity = 0.35 },
 }
 local DROP = {
   shards = { rate = 700, speed = 3.4, life = 1.2, opacity = 1 },
-  mist = { rate = 480, speed = 3, life = 1.1, opacity = 0.07 },
+  mist = { rate = 480, speed = 3, life = 1.1, opacity = 1 },
 }
 local COLD_WHITE = { r = 0.68, g = 0.87, b = 1 }
 local CARRIED_DUST_SHARE = 0.35
