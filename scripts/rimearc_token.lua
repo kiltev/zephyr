@@ -21,8 +21,16 @@ local TURN_REST_DEGREES = 0.5
 local DEGREES_PER_SPIN_INDEX = 15
 local SPIN_INDEXES = 24
 
-local CARRY = { shards = 65, mist = 45, shardSpeed = 0.25, mistSpeed = 0.15, shardLife = 0.4, mistLife = 0.35 }
-local DROP = { shards = 700, mist = 480, shardSpeed = 3.4, mistSpeed = 3, shardLife = 1.2, mistLife = 1.1 }
+local CARRY = {
+  shards = { rate = 65, speed = 0.25, life = 0.4, opacity = 1 },
+  mist = { rate = 18, speed = 0.15, life = 0.35, opacity = 0.025 },
+}
+local DROP = {
+  shards = { rate = 700, speed = 3.4, life = 1.2, opacity = 1 },
+  mist = { rate = 480, speed = 3, life = 1.1, opacity = 0.07 },
+}
+local COLD_WHITE = { r = 0.68, g = 0.87, b = 1 }
+local CARRIED_DUST_SHARE = 0.35
 local DROP_BURST_SECONDS = 0.16
 
 local RING_SECONDS = 0.5
@@ -117,17 +125,24 @@ local function particleSystems()
   return systems
 end
 
-local function emit(particles, rate, speed, life)
+local function emit(particles, stream, strength)
   if not particles then return end
-  particles.set("startSpeed", speed)
-  particles.set("startLifetime", life)
-  particles.set("emissionRate", rate)
+  particles.set("startSpeed", stream.speed)
+  particles.set("startLifetime", stream.life)
+  particles.set("startColor", Color(COLD_WHITE.r, COLD_WHITE.g, COLD_WHITE.b, stream.opacity))
+  particles.set("emissionRate", stream.rate * strength)
 end
 
 local function throwFrost(frost, strength)
   local systems = particleSystems()
-  emit(systems["rimearc-shards"], frost.shards * strength, frost.shardSpeed, frost.shardLife)
-  emit(systems["rimearc-mist"], frost.mist * strength, frost.mistSpeed, frost.mistLife)
+  emit(systems["rimearc-shards"], frost.shards, strength)
+  emit(systems["rimearc-mist"], frost.mist, strength)
+end
+
+local function showDust(share)
+  for _, material in ipairs(self.getMaterialsInChildren()) do
+    if material.name:find("rimearc-fog", 1, true) then material.set("_Color", Color(1, 1, 1, share)) end
+  end
 end
 
 local function throwFrostWhileTurning()
@@ -267,12 +282,14 @@ function onUpdate()
 end
 
 function onPickUp()
+  showDust(CARRIED_DUST_SHARE)
   centerOnPointer()
   finishLanding()
   carriedHex = hexUnder(self.getPosition())
 end
 
 function onDrop()
+  showDust(1)
   nextScanTime = 0
   startLanding(heldHeading())
   carriedHex = nil

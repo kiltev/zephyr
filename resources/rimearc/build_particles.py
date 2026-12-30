@@ -49,7 +49,7 @@ PARTICLE_LIMIT = 1000
 
 EFFECTS = {
     "fog": {
-        "archive": "CAB-52696d65617263466f6753706972697444",
+        "archive": "CAB-52696d65617263466f6753706972697445",
         "sheet": "veils",
         "facing": LIE_FLAT,
         "space": LOCAL_SPACE,
@@ -69,7 +69,7 @@ EFFECTS = {
         "prewarm": True,
     },
     "mist": {
-        "archive": "CAB-52696d656172634d69737453706972697438",
+        "archive": "CAB-52696d656172634d69737453706972697439",
         "sheet": "puffs",
         "facing": FACE_CAMERA,
         "space": WORLD_SPACE,
@@ -89,7 +89,7 @@ EFFECTS = {
         "prewarm": False,
     },
     "shards": {
-        "archive": "CAB-52696d65617263536861726473706972697438",
+        "archive": "CAB-52696d65617263536861726473706972697439",
         "sheet": "crystals",
         "facing": FACE_CAMERA,
         "space": WORLD_SPACE,
@@ -278,6 +278,7 @@ def hide_from_highlight(properties):
 
 
 def shade(material, effect):
+    material["m_Name"] = effect["name"]
     hide_from_highlight(material["m_SavedProperties"])
     for name, color in material["m_SavedProperties"]["m_Colors"]:
         if name == "_EmissionColor":
