@@ -1,7 +1,7 @@
 local FIGURE_TAGS = { "Character", "Enemy", "Summon" }
 local HEX_REACH = 0.6
-local GAP_ABOVE_FIGURE = 0.42
-local GAP_ABOVE_SURFACE = 0.32
+local GAP_ABOVE_FIGURE = 0.3
+local GAP_ABOVE_SURFACE = 0.18
 local SURFACE_SEARCH_LIFT = 0.3
 local SURFACE_SEARCH_DEPTH = 50
 local RAY_CAST = 1

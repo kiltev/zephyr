@@ -10,20 +10,27 @@ HERE = Path(__file__).resolve().parent
 ART = HERE.parents[1] / "solo_item" / "icon.png"
 OPAQUE_ALPHA = 250
 SPIN_DIAMETER = 1.72
-HALF_THICKNESS = 0.23
-HITBOX_HALF_THICKNESS = 0.18
+HALF_THICKNESS = 0.045
+HITBOX_HALF_THICKNESS = 0.08
+BEVEL_PIXELS = 30
+BEVEL_HEIGHT_SHARE = 0.75
+RIDGE_SEARCH_PIXELS = 25
+RIDGE_TOLERANCE = 0.95
+RIDGE_SPACING_PIXELS = 14
+EDGE_FROST_PIXELS = 9
+EDGE_FROST_COLOR = (238, 250, 255)
+EDGE_FROST_STRENGTH = 0.85
 SPINE_PIXELS = [(132, 735), (150, 620), (190, 510), (255, 400), (340, 320), (450, 265), (580, 250), (690, 262), (805, 275)]
 SPINE_SAMPLES = 2000
 BEND_DEGREES = 135
 ELBOW_SHARE = 0.55
-BLADE_WIDENING = 1.3
+BLADE_WIDENING = 1.05
 CIRCLE_ITERATIONS = 5000
 OUTLINE_TOLERANCE_PIXELS = 2.5
 OUTLINE_STEP_PIXELS = 22
 FACET_SPACING_PIXELS = 34
-FACET_EDGE_CLEARANCE_PIXELS = 13
-RIDGE_SHARPNESS = 0.7
-HEIGHT_VARIATION = 0.22
+FACET_BEVEL_CLEARANCE_PIXELS = 10
+HEIGHT_VARIATION = 0.12
 TEXTURE_SIZE = 1024
 TEXTURE_CONTRAST = 1.35
 TEXTURE_SATURATION = 1.25
@@ -89,14 +96,29 @@ def sample(field, points):
     return ndimage.map_coordinates(field, points.T[::-1], order=1, mode="nearest")
 
 
-def facet_points(depth, random):
-    height, width = depth.shape
-    chosen = []
-    for candidate in random.uniform((0, 0), (width, height), (CANDIDATE_POINTS, 2)):
-        is_inside = sample(depth, candidate[None])[0] > FACET_EDGE_CLEARANCE_PIXELS
-        if is_inside and all(np.hypot(*(candidate - other)) > FACET_SPACING_PIXELS for other in chosen):
-            chosen.append(candidate)
-    return np.array(chosen)
+def scatter(allowed, spacing, random):
+    candidates = random.permutation(np.argwhere(allowed)[:, ::-1])[:CANDIDATE_POINTS].astype(float)
+    chosen = np.empty((0, 2))
+    for candidate in candidates:
+        if not len(chosen) or np.hypot(*(chosen - candidate).T).min() > spacing:
+            chosen = np.vstack([chosen, candidate])
+    return chosen
+
+
+def bevel_lines(depth):
+    regions, count = ndimage.label(depth > BEVEL_PIXELS)
+    outlines = [trace_outline(regions == region) for region in range(1, count + 1)]
+    return np.vstack([subdivide(simplify_loop(outline)) for outline in outlines if len(outline) > OUTLINE_STEP_PIXELS])
+
+
+def narrow_ridges(depth):
+    is_crest = depth >= RIDGE_TOLERANCE * ndimage.maximum_filter(depth, RIDGE_SEARCH_PIXELS)
+    return is_crest & (depth > 2) & (depth < BEVEL_PIXELS)
+
+
+def surface_points(depth, random):
+    flats = scatter(depth > BEVEL_PIXELS + FACET_BEVEL_CLEARANCE_PIXELS, FACET_SPACING_PIXELS, random)
+    return np.vstack([bevel_lines(depth), scatter(narrow_ridges(depth), RIDGE_SPACING_PIXELS, random), flats])
 
 
 def triangulate(points, mask):
@@ -106,9 +128,13 @@ def triangulate(points, mask):
     return triangles[inside]
 
 
-def ridge_heights(depth, points, outline_count, random):
-    heights = (sample(depth, points) / depth.max()) ** RIDGE_SHARPNESS * HALF_THICKNESS
-    heights *= random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, len(points))
+def blade_heights(depth, points, outline_count, random):
+    depths = sample(depth, points)
+    bevel = np.minimum(depths / BEVEL_PIXELS, 1) * BEVEL_HEIGHT_SHARE
+    crown = np.maximum(depths - BEVEL_PIXELS, 0) / (depth.max() - BEVEL_PIXELS) * (1 - BEVEL_HEIGHT_SHARE)
+    heights = (bevel + crown) * HALF_THICKNESS
+    is_flat = depths > BEVEL_PIXELS + FACET_BEVEL_CLEARANCE_PIXELS / 2
+    heights[is_flat] *= random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, is_flat.sum())
     heights[:outline_count] = 0
     return heights
 
@@ -202,11 +228,16 @@ def hitbox_obj(footprint):
     return flat_shaded_obj(faces, np.zeros((len(faces), 3, 2)), slab.mean(axis=0))
 
 
-def ice_texture(art, mask):
+def frost_edges(colors, depth):
+    frost = np.exp(-depth / EDGE_FROST_PIXELS)[:, :, None] * EDGE_FROST_STRENGTH
+    return Image.fromarray((np.asarray(colors) * (1 - frost) + np.array(EDGE_FROST_COLOR) * frost).astype(np.uint8))
+
+
+def ice_texture(art, mask, depth):
     nearest = ndimage.distance_transform_edt(~mask, return_distances=False, return_indices=True)
     colors = Image.fromarray(np.asarray(art)[:, :, :3][tuple(nearest)])
     vivid = ImageEnhance.Color(ImageEnhance.Contrast(colors).enhance(TEXTURE_CONTRAST)).enhance(TEXTURE_SATURATION)
-    return vivid.resize((TEXTURE_SIZE, TEXTURE_SIZE), Image.LANCZOS)
+    return frost_edges(vivid, depth).resize((TEXTURE_SIZE, TEXTURE_SIZE), Image.LANCZOS)
 
 
 def build():
@@ -215,12 +246,12 @@ def build():
     mask = blade_mask(art)
     depth = ndimage.distance_transform_edt(mask)
     outline = subdivide(simplify_loop(trace_outline(mask)))
-    points = np.vstack([outline, facet_points(depth, random)])
-    heights = [ridge_heights(depth, points, len(outline), random) for _ in range(2)]
+    points = np.vstack([outline, surface_points(depth, random)])
+    heights = [blade_heights(depth, points, len(outline), random) for _ in range(2)]
     footprint = to_model_space(bend_into_boomerang(points))
     (HERE / "model.obj").write_text(blade_obj(points, triangulate(points, mask), heights, footprint, art.size))
     (HERE / "hitbox.obj").write_text(hitbox_obj(footprint))
-    ice_texture(art, mask).save(HERE / "texture.png", optimize=True)
+    ice_texture(art, mask, depth).save(HERE / "texture.png", optimize=True)
 
 
 if __name__ == "__main__":
