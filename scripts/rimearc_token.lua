@@ -10,25 +10,22 @@ local GLIDE_RATE = 9
 local SETTLED_DISTANCE = 0.004
 local DRIFT_SPEED = 0.001
 
-local SPIN_SECONDS = 1.5
-local SPIN_ATTACK = 0.08
-local SPIN_DECAY_POWER = 3
-local SPIN_DEGREES = 1080
+local BURST_SECONDS = 1.1
 local FULL_TURN = 2 * math.pi
 
 local FLAT_TOP_HEXES = 2
-local CARRY_DEGREES_PER_HEX = 180
-local CARRY_EASE_RATE = 7
-local CARRY_TOP_SPEED = 1080
-local CARRY_SPEED_RESPONSE = 30
-local CARRY_REST_DEGREES = 0.5
+local HALF_TURN_DEGREES = 180
+local TURN_EASE_RATE = 7
+local TURN_TOP_SPEED = 1080
+local TURN_SPEED_RESPONSE = 30
+local TURN_REST_DEGREES = 0.5
 local DEGREES_PER_SPIN_INDEX = 15
 local SPIN_INDEXES = 24
 
 local BLADE_TIPS = {
-  { radius = 0.86, angle = math.rad(146), width = 0.05 },
-  { radius = 0.86, angle = math.rad(-37), width = 0.05 },
-  { radius = 0.85, angle = math.rad(66), width = 0.04 },
+  { radius = 0.86, angle = math.rad(85), width = 0.05 },
+  { radius = 0.86, angle = math.rad(-84), width = 0.05 },
+  { radius = 0.85, angle = math.rad(-150), width = 0.04 },
 }
 local TRAIL_SECONDS = 0.16
 local LONGEST_TRAIL = 2.4
@@ -36,7 +33,7 @@ local TRAIL_LAYERS = 3
 local TRAIL_POINTS = 10
 
 local FLAKE_COUNT = 16
-local FLAKE_LIFE = 0.8
+local FLAKE_LIFE = 0.65
 local EARLY_BURST_POWER = 1.6
 local FLAKE_SIZE = 0.05
 local FLAKE_SIZE_VARIATION = 0.035
@@ -47,7 +44,7 @@ local FLAKE_FALL = 1.1
 local FLAKE_TUMBLE = 3
 local GOLDEN_ANGLE = 2.4
 
-local RING_SECONDS = 0.45
+local RING_SECONDS = 0.4
 local RING_POINTS = 36
 local RING_START_RADIUS = 0.35
 local RING_GROWTH = 0.55
@@ -56,7 +53,7 @@ local RING_SPIKES = 12
 local RING_SPIKE_DEPTH = 0.06
 
 local WISP_COUNT = 5
-local WISP_LIFE = 0.75
+local WISP_LIFE = 0.6
 local WISP_POINTS = 14
 local WISP_LENGTH = 1.5
 local WISP_TURN = 5
@@ -66,7 +63,7 @@ local WISP_HEIGHT_STEP = 0.12
 
 local CALM_FOG_RATE = 8
 local SPIN_FOG_RATE = 34
-local FOG_BURST_SECONDS = 0.5
+local FOG_BURST_SECONDS = 0.4
 
 local WHITE = { 0.94, 1, 1 }
 local ICE = { 0.55, 0.9, 1 }
@@ -75,8 +72,9 @@ local FROST_COLORS = { WHITE, ICE, DEEP_ICE }
 
 local restingHeight = nil
 local nextScanTime = 0
-local spin = nil
-local carry = nil
+local turn = { remaining = 0, speed = 0 }
+local landing = nil
+local carriedHex = nil
 
 local function isUnder(bounds, position)
   local reachX = math.max(HEX_REACH, bounds.size.x / 2)
@@ -189,7 +187,7 @@ local function addSnowflake(lines, center, size, tumble, color)
 end
 
 local function burstStart(index, count, life)
-  return (index / count) ^ EARLY_BURST_POWER * (SPIN_SECONDS - life)
+  return (index / count) ^ EARLY_BURST_POWER * (BURST_SECONDS - life)
 end
 
 local function addFlake(lines, index, elapsed, turned)
@@ -244,57 +242,58 @@ local function setFogRate(particlesPerSecond)
   end
 end
 
-local function stopSpin()
-  if not spin then return end
-  self.setRotation({ 0, spin.heading, 0 })
+local function addHalfTurn()
+  if turn.remaining > HALF_TURN_DEGREES then return 0 end
+  turn.remaining = turn.remaining + HALF_TURN_DEGREES
+  setFogRate(SPIN_FOG_RATE)
+  return HALF_TURN_DEGREES
+end
+
+local function endTurn(heading)
+  turn = { remaining = 0, speed = 0 }
+  self.setRotation({ 0, heading, 0 })
   self.setVectorLines({})
   setFogRate(CALM_FOG_RATE)
-  spin = nil
 end
 
-local function startSpin(landingHeading)
-  stopSpin()
-  setFogRate(SPIN_FOG_RATE)
-  local heading = self.getRotation().y
-  local correction = (landingHeading - heading) % 360
-  spin = { startTime = Time.time, startHeading = heading, heading = landingHeading, degrees = SPIN_DEGREES + correction }
+local function advanceTurn(heading)
+  local wantedSpeed = math.min(TURN_TOP_SPEED, turn.remaining * TURN_EASE_RATE)
+  turn.speed = turn.speed + (wantedSpeed - turn.speed) * math.min(1, TURN_SPEED_RESPONSE * Time.delta_time)
+  turn.remaining = math.max(0, turn.remaining - turn.speed * Time.delta_time)
+  self.setRotation({ 0, heading - turn.remaining, 0 })
 end
 
-local function spinInPlace()
-  startSpin(spin and spin.heading or self.getRotation().y)
+local function startLanding(heading)
+  local addedDegrees = addHalfTurn()
+  landing = { startTime = Time.time, heading = heading + addedDegrees, degrees = turn.remaining }
 end
 
-local function spinSpeed(progress)
-  if progress < SPIN_ATTACK then return progress / SPIN_ATTACK end
-  return ((1 - progress) / (1 - SPIN_ATTACK)) ^ SPIN_DECAY_POWER
-end
-
-local function spinArea(progress)
-  if progress < SPIN_ATTACK then return progress ^ 2 / (2 * SPIN_ATTACK) end
-  local decayArea = (1 - SPIN_ATTACK) / (SPIN_DECAY_POWER + 1)
-  local remaining = (1 - progress) / (1 - SPIN_ATTACK)
-  return SPIN_ATTACK / 2 + decayArea * (1 - remaining ^ (SPIN_DECAY_POWER + 1))
+local function finishLanding()
+  if not landing then return end
+  endTurn(landing.heading)
+  landing = nil
 end
 
 local function calmFogAfterBurst(elapsed)
-  if spin.isFogCalm or elapsed < FOG_BURST_SECONDS then return end
-  spin.isFogCalm = true
+  if landing.isFogCalm or elapsed < FOG_BURST_SECONDS then return end
+  landing.isFogCalm = true
   setFogRate(CALM_FOG_RATE)
 end
 
-local function animateSpin()
-  local elapsed = Time.time - spin.startTime
-  if elapsed >= SPIN_SECONDS then
-    stopSpin()
+local function animateLanding()
+  local elapsed = Time.time - landing.startTime
+  if elapsed >= BURST_SECONDS then
+    finishLanding()
     return
   end
   calmFogAfterBurst(elapsed)
-  local progress = elapsed / SPIN_SECONDS
-  local degreesPerArea = spin.degrees / spinArea(1)
-  local turnedDegrees = degreesPerArea * spinArea(progress)
-  local turnRate = math.rad(degreesPerArea * spinSpeed(progress) / SPIN_SECONDS)
-  self.setRotation({ 0, spin.startHeading + turnedDegrees, 0 })
-  drawFrost(elapsed, math.rad(turnedDegrees), turnRate)
+  advanceTurn(landing.heading)
+  drawFrost(elapsed, math.rad(landing.degrees - turn.remaining), math.rad(turn.speed))
+end
+
+local function spinInPlace()
+  finishLanding()
+  startLanding(self.getRotation().y)
 end
 
 local function passThroughObjects()
@@ -315,48 +314,27 @@ local function hexUnder(position)
   return nearestColumn .. "," .. math.floor(nearestRow + rowRest + columnRest / 2 + 0.5)
 end
 
-local function startCarry()
-  carry = { hex = hexUnder(self.getPosition()), remaining = 0, speed = 0 }
-end
-
 local function heldHeading()
   return self.held_spin_index * DEGREES_PER_SPIN_INDEX
 end
 
-local function pushOnEnteringHex()
+local function turnOnEnteringHex()
   local hex = hexUnder(self.getPosition())
-  if hex == carry.hex then return end
-  carry.hex = hex
-  if carry.remaining > CARRY_DEGREES_PER_HEX then return end
-  if carry.remaining == 0 then setFogRate(SPIN_FOG_RATE) end
-  carry.remaining = carry.remaining + CARRY_DEGREES_PER_HEX
-  local indexesPerHex = CARRY_DEGREES_PER_HEX / DEGREES_PER_SPIN_INDEX
-  self.held_spin_index = (self.held_spin_index + indexesPerHex) % SPIN_INDEXES
-end
-
-local function settleCarried()
-  carry.remaining, carry.speed = 0, 0
-  self.setRotation({ 0, heldHeading(), 0 })
-  self.setVectorLines({})
-  setFogRate(CALM_FOG_RATE)
-end
-
-local function turnCarried()
-  local wantedSpeed = math.min(CARRY_TOP_SPEED, carry.remaining * CARRY_EASE_RATE)
-  carry.speed = carry.speed + (wantedSpeed - carry.speed) * math.min(1, CARRY_SPEED_RESPONSE * Time.delta_time)
-  carry.remaining = math.max(0, carry.remaining - carry.speed * Time.delta_time)
-  self.setRotation({ 0, heldHeading() - carry.remaining, 0 })
-  local lines = {}
-  addTrails(lines, math.rad(carry.speed))
-  self.setVectorLines(lines)
+  if hex == carriedHex then return end
+  carriedHex = hex
+  local addedIndexes = addHalfTurn() / DEGREES_PER_SPIN_INDEX
+  self.held_spin_index = (self.held_spin_index + addedIndexes) % SPIN_INDEXES
 end
 
 local function animateCarry()
-  pushOnEnteringHex()
-  if carry.remaining > CARRY_REST_DEGREES then
-    turnCarried()
-  elseif carry.remaining > 0 or carry.speed > 0 then
-    settleCarried()
+  turnOnEnteringHex()
+  if turn.remaining > TURN_REST_DEGREES then
+    advanceTurn(heldHeading())
+    local lines = {}
+    addTrails(lines, math.rad(turn.speed))
+    self.setVectorLines(lines)
+  elseif turn.speed > 0 then
+    endTurn(heldHeading())
   end
 end
 
@@ -370,24 +348,24 @@ end
 
 function onUpdate()
   if self.held_by_color then
-    if carry then animateCarry() end
+    if carriedHex then animateCarry() end
     return
   end
   if self.getLock() or self.isSmoothMoving() then return end
   hover()
-  if spin then animateSpin() end
+  if landing then animateLanding() end
 end
 
 function onPickUp()
   centerOnPointer()
-  stopSpin()
-  startCarry()
+  finishLanding()
+  carriedHex = hexUnder(self.getPosition())
 end
 
 function onDrop()
   nextScanTime = 0
-  startSpin(heldHeading())
-  carry = nil
+  startLanding(heldHeading())
+  carriedHex = nil
 end
 
 function onLoad()

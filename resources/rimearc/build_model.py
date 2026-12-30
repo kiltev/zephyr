@@ -1,227 +1,171 @@
+from collections import namedtuple
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageEnhance
 from scipy import ndimage
 from scipy.interpolate import splev, splprep
-from scipy.spatial import ConvexHull, Delaunay, cKDTree
+from scipy.spatial import ConvexHull, cKDTree
+
+Shard = namedtuple("Shard", "outer_edge inner_edge half_thickness end_share inner_share texture_bottom texture_top")
 
 HERE = Path(__file__).resolve().parent
 ART = HERE.parents[1] / "solo_item" / "icon.png"
 OPAQUE_ALPHA = 250
-SPIN_DIAMETER = 1.72
-HALF_THICKNESS = 0.075
+SPIN_RADIUS = 0.86
+ARC_DEGREES = 208
+FIRST_TIP_DEGREES = 180 + (360 - ARC_DEGREES) / 2
+STATION_DEGREES = 5
+RANDOM_SEED = 7
+
+BLADE_OUTER_EDGE = [
+    (0, 0.95), (3, 0.985), (8, 1), (24, 1), (26, 0.975), (29, 1), (47, 1), (50, 0.985), (66, 1), (70, 0.945), (72, 1),
+    (90, 1), (93, 0.98), (113, 1), (118, 0.88), (126, 0.79), (138, 0.78), (147, 0.84), (154, 0.94), (159, 1),
+    (174, 1), (177, 0.975), (180, 1), (199, 1), (205, 0.985), (208, 0.95),
+]
+BLADE_INNER_EDGE = [
+    (0, 0.83), (4, 0.745), (13, 0.735), (16, 0.705), (30, 0.665), (50, 0.59), (54, 0.56), (75, 0.505), (95, 0.465),
+    (110, 0.45), (128, 0.46), (133, 0.485), (155, 0.55), (175, 0.635), (179, 0.67), (193, 0.72), (204, 0.75), (208, 0.85),
+]
+HOOK_OUTER_EDGE = [(120, 0.985), (124, 1), (137, 1), (139, 0.98), (142, 1), (152, 1), (155, 0.97), (166, 0.93)]
+HOOK_INNER_EDGE = [(120, 0.965), (126, 0.905), (133, 0.87), (139, 0.83), (148, 0.76), (158, 0.76), (166, 0.84)]
+
+BEVEL_WIDTH = 0.095
+LARGEST_BEVEL_SHARE = 0.34
+BEVEL_HEIGHT_SHARE = 0.6
+RIDGE_POSITION = 0.6
+RIDGE_ROW = 3
+SMALLEST_FACE_AREA = 1e-9
+HEIGHT_VARIATION = 0.05
+FACET_SHIFT = 0.22
 HITBOX_HALF_THICKNESS = 0.09
-TAPER_POWER = 1.3
-FULL_THICKNESS_DEPTH = 42
-SPINE_TAPER_POWER = 0.6
-TIP_THICKNESS_SHARE = 0.35
-RIDGE_SEARCH_PIXELS = 25
-RIDGE_TOLERANCE = 0.95
-RIDGE_SPACING_PIXELS = 14
-EDGE_FROST_PIXELS = 9
-EDGE_FROST_COLOR = (238, 250, 255)
-EDGE_FROST_STRENGTH = 0.85
+
 SPINE_PIXELS = [(132, 735), (150, 620), (190, 510), (255, 400), (340, 320), (450, 265), (580, 250), (690, 262), (805, 275)]
 SPINE_SAMPLES = 2000
-BEND_DEGREES = 200
-ELBOW_SHARE = 0.4
-HORN_STRETCHES = [(0.01, 0.18, 2.2), (0.64, 0.88, 1.4)]
-CHIP_SHARE = 0.16
-BLADE_WIDENING = 1.8
-MIDDLE_WIDENING = 0.3
-CIRCLE_ITERATIONS = 5000
-OUTLINE_TOLERANCE_PIXELS = 2.5
-OUTLINE_STEP_PIXELS = 22
-FACET_SPACING_PIXELS = 34
-FACET_CLEARANCE_PIXELS = 14
-HEIGHT_VARIATION = 0.06
+BLADE_ART_POSITIONS = (1, 0)
+HOOK_ART_POSITIONS = (0.36, 0.17)
+BLADE_ACROSS_PIXELS = (-46, 46)
+HOOK_ACROSS_PIXELS = (-134, -76)
 TEXTURE_SIZE = 1024
+BLADE_TEXTURE_SHARE = 0.75
+BLADE = Shard(BLADE_OUTER_EDGE, BLADE_INNER_EDGE, 0.08, 0.5, 0.62, 1 - BLADE_TEXTURE_SHARE, 1)
+HOOK = Shard(HOOK_OUTER_EDGE, HOOK_INNER_EDGE, 0.066, 0.3, 0.45, 0, 1 - BLADE_TEXTURE_SHARE)
 TEXTURE_CONTRAST = 1.35
 TEXTURE_SATURATION = 1.25
-RANDOM_SEED = 7
-CANDIDATE_POINTS = 6000
-NEIGHBORS_CLOCKWISE = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)]
+EDGE_FROST_SHARE = 0.07
+TEXTURE_ACROSS = [0, 0.25, 0.42, 0.6, 0.8, 1]
+CREASE_FROST_SHARE = 0.012
+CREASE_FROST_STRENGTH = 0.6
+EDGE_FROST_COLOR = (238, 250, 255)
+EDGE_FROST_STRENGTH = 0.85
 
 
-def blade_mask(art):
-    labels, _ = ndimage.label(np.asarray(art)[:, :, 3] >= OPAQUE_ALPHA)
-    largest = np.argmax(np.bincount(labels.ravel())[1:]) + 1
-    return ndimage.binary_fill_holes(labels == largest)
+def edge_radii(edge, degrees):
+    return np.interp(degrees, *np.array(edge, dtype=float).T) * SPIN_RADIUS
 
 
-def next_boundary_pixel(mask, pixel, heading):
-    for turn in range(len(NEIGHBORS_CLOCKWISE)):
-        direction = (heading + 6 + turn) % len(NEIGHBORS_CLOCKWISE)
-        step = NEIGHBORS_CLOCKWISE[direction]
-        candidate = (pixel[0] + step[0], pixel[1] + step[1])
-        if mask[candidate]:
-            return candidate, direction
-    raise ValueError("isolated pixel")
+def stations(outer_edge, inner_edge):
+    corners = [degrees for degrees, _ in outer_edge + inner_edge]
+    regular = np.arange(min(corners), max(corners), STATION_DEGREES)
+    far_from_corners = [degrees for degrees in regular if np.abs(degrees - np.array(corners)).min() > STATION_DEGREES / 3]
+    return np.unique(corners + far_from_corners).astype(float)
 
 
-def trace_outline(mask):
-    padded = np.pad(mask, 1)
-    start = tuple(np.argwhere(padded)[0])
-    pixel, heading = next_boundary_pixel(padded, start, 0)
-    outline = [start]
-    while pixel != start:
-        outline.append(pixel)
-        pixel, heading = next_boundary_pixel(padded, pixel, heading)
-    return np.array(outline, dtype=float)[:, ::-1] - 1
+def bevel_shares(widths):
+    return np.minimum(LARGEST_BEVEL_SHARE, BEVEL_WIDTH / widths)
 
 
-def simplify(points, tolerance):
-    chord = points[-1] - points[0]
-    offsets = points - points[0]
-    distances = np.abs(chord[0] * offsets[:, 1] - chord[1] * offsets[:, 0]) / max(np.hypot(*chord), 1e-9)
-    farthest = int(np.argmax(distances))
-    if distances[farthest] <= tolerance:
-        return points[[0, -1]]
-    left = simplify(points[: farthest + 1], tolerance)
-    return np.vstack([left[:-1], simplify(points[farthest:], tolerance)])
+def across_rows(widths):
+    bevel = bevel_shares(widths)
+    ridge = np.full_like(widths, RIDGE_POSITION)
+    return np.stack([0 * widths, bevel, (bevel + ridge) / 2, ridge, (1 + ridge) / 2, 0 * widths + 1])
 
 
-def simplify_loop(outline):
-    opposite = int(np.argmax(np.hypot(*(outline - outline[0]).T)))
-    first_half = simplify(outline[: opposite + 1], OUTLINE_TOLERANCE_PIXELS)
-    second_half = simplify(np.vstack([outline[opposite:], outline[:1]]), OUTLINE_TOLERANCE_PIXELS)
-    return np.vstack([first_half[:-1], second_half[:-1]])
+def height_rows(ridge_heights, inner_share):
+    gentle_middle = (1 + BEVEL_HEIGHT_SHARE) / 2
+    shares = [0, BEVEL_HEIGHT_SHARE, gentle_middle, 1, (1 + inner_share) / 2, inner_share]
+    return np.outer(shares, ridge_heights)
 
 
-def subdivide(corners):
-    points = []
-    for start, end in zip(corners, np.roll(corners, -1, axis=0)):
-        pieces = max(1, round(np.hypot(*(end - start)) / OUTLINE_STEP_PIXELS))
-        points.extend(start + (end - start) * piece / pieces for piece in range(pieces))
-    return np.array(points)
+def roughen(rows, random):
+    rough = rows.copy()
+    gaps = np.diff(rows, axis=0)
+    for row in (2, 4):
+        rough[row] += gaps[row] * random.uniform(-FACET_SHIFT, FACET_SHIFT, rows.shape[1])
+    return rough
 
 
-def sample(field, points):
-    return ndimage.map_coordinates(field, points.T[::-1], order=1, mode="nearest")
+def footprint(degrees, radii):
+    angles = np.radians(FIRST_TIP_DEGREES + degrees)
+    return np.stack([radii * np.cos(angles), radii * np.sin(angles)], axis=-1)
 
 
-def scatter(allowed, spacing, random):
-    candidates = random.permutation(np.argwhere(allowed)[:, ::-1])[:CANDIDATE_POINTS].astype(float)
-    chosen = np.empty((0, 2))
-    for candidate in candidates:
-        if not len(chosen) or np.hypot(*(chosen - candidate).T).min() > spacing:
-            chosen = np.vstack([chosen, candidate])
-    return chosen
+def grid_triangles(row_count, column_count, random):
+    triangles = []
+    for row in range(row_count - 1):
+        for column in range(column_count - 1):
+            near, far = row * column_count + column, (row + 1) * column_count + column
+            if random.random() < 0.5:
+                triangles += [(near, near + 1, far), (near + 1, far + 1, far)]
+            else:
+                triangles += [(near, near + 1, far + 1), (near, far + 1, far)]
+    return np.array(triangles)
 
 
-def is_ridge(depth):
-    crest = depth >= RIDGE_TOLERANCE * ndimage.maximum_filter(depth, RIDGE_SEARCH_PIXELS)
-    return crest & (depth > 2)
+def rim(row_count, column_count):
+    grid = np.arange(row_count * column_count).reshape(row_count, column_count)
+    return np.concatenate([grid[0], grid[1:, -1], grid[-1, -2::-1], grid[-2::-1, 0]])
 
 
-def surface_points(depth, random):
-    ridge = is_ridge(depth)
-    to_ridge = ndimage.distance_transform_edt(~ridge)
-    slopes = (depth > FACET_CLEARANCE_PIXELS) & (to_ridge > FACET_CLEARANCE_PIXELS)
-    return np.vstack([scatter(ridge, RIDGE_SPACING_PIXELS, random), scatter(slopes, FACET_SPACING_PIXELS, random)])
+def wall_corners(border):
+    start, end = border[:-1], border[1:]
+    return np.concatenate([np.stack([start, end, end], axis=1), np.stack([start, end, start], axis=1)])
 
 
-def triangulate(points, mask):
-    triangles = Delaunay(points).simplices
-    centers = points[triangles].mean(axis=1)
-    inside = sample(mask.astype(float), centers) > 0.5
-    return triangles[inside]
+def wall_faces(upper, lower, border):
+    start, end = border[:-1], border[1:]
+    first = np.stack([upper[start], upper[end], lower[end]], axis=1)
+    return np.concatenate([first, np.stack([upper[start], lower[end], lower[start]], axis=1)])
 
 
-def middle_share(points):
-    _, nearest = cKDTree(sampled_spine()).query(points)
-    return np.sin(np.pi * nearest / (SPINE_SAMPLES - 1))
+def surface(ground, heights, side, random):
+    rough_heights = heights * random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, heights.shape)
+    return np.dstack([ground[..., 0], side * rough_heights, ground[..., 1]]).reshape(-1, 3)
 
 
-def ridge_heights(ridge_depths, points):
-    along = TIP_THICKNESS_SHARE + (1 - TIP_THICKNESS_SHARE) * middle_share(points) ** SPINE_TAPER_POWER
-    return HALF_THICKNESS * along * np.minimum(1, ridge_depths / FULL_THICKNESS_DEPTH)
+def ridge_heights(shard, along):
+    middle = np.sqrt(np.sin(np.pi * np.clip(along, 0, 1)))
+    return shard.half_thickness * (shard.end_share + (1 - shard.end_share) * middle)
 
 
-def blade_heights(depth, points, outline_count, random):
-    ridge = np.argwhere(is_ridge(depth))
-    _, nearest = cKDTree(ridge[:, ::-1]).query(points)
-    ridge_depths = depth[tuple(ridge[nearest].T)]
-    taper = np.minimum(1, sample(depth, points) / ridge_depths) ** TAPER_POWER
-    heights = ridge_heights(ridge_depths, points) * taper
-    heights *= random.uniform(1 - HEIGHT_VARIATION, 1 + HEIGHT_VARIATION, len(points))
-    heights[:outline_count] = 0
-    return heights
+def surface_grid(shard, random):
+    degrees = stations(shard.outer_edge, shard.inner_edge)
+    outer, inner = edge_radii(shard.outer_edge, degrees), edge_radii(shard.inner_edge, degrees)
+    across = roughen(across_rows(outer - inner), random)
+    along = np.broadcast_to((degrees - degrees[0]) / np.ptp(degrees), across.shape)
+    ground = footprint(degrees, outer - across * (outer - inner))
+    return ground, along, across, height_rows(ridge_heights(shard, along[0]), shard.inner_share)
 
 
-def arc_lengths(line):
-    return np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+def inside_points(faces, ridge, wall_count):
+    centers = faces.mean(axis=1)
+    inside = centers * [1, 0, 1]
+    _, nearest = cKDTree(ridge).query(centers[-wall_count:])
+    inside[-wall_count:] = ridge[nearest]
+    return inside
 
 
-def sampled_spine():
-    curve, _ = splprep(np.array(SPINE_PIXELS, dtype=float).T, s=0)
-    return np.column_stack(splev(np.linspace(0, 1, SPINE_SAMPLES), curve))
-
-
-def left_normals(headings):
-    return np.column_stack([-np.sin(headings), np.cos(headings)])
-
-
-def headings_along(line):
-    return np.unwrap(np.arctan2(*np.gradient(line, axis=0).T[::-1]))
-
-
-def horn_stretch():
-    fraction = np.linspace(0, 1, SPINE_SAMPLES)
-    stretch = np.ones(SPINE_SAMPLES)
-    for start, end, amount in HORN_STRETCHES:
-        stretch += amount * np.sin(np.pi * np.clip((fraction - start) / (end - start), 0, 1))
-    return stretch
-
-
-def spine_coordinates(points):
-    spine = sampled_spine()
-    headings = headings_along(spine)
-    _, nearest = cKDTree(spine).query(points)
-    offsets = points - spine[nearest]
-    across = np.einsum("ij,ij->i", offsets, left_normals(headings)[nearest])
-    along = np.einsum("ij,ij->i", offsets, left_normals(headings - np.pi / 2)[nearest])
-    return nearest, across, along
-
-
-def boomerang_spine(steps, original_headings):
-    fraction = np.cumsum(steps) / steps.sum()
-    elbow = fraction - np.sin(2 * np.pi * fraction) / (2 * np.pi)
-    turn = np.radians(BEND_DEGREES) * np.sign(original_headings[-1] - original_headings[0])
-    headings = turn * ((1 - ELBOW_SHARE) * fraction + ELBOW_SHARE * elbow)
-    return np.cumsum(steps[:, None] * np.column_stack([np.cos(headings), np.sin(headings)]), axis=0), headings
-
-
-def chip_horns(across, nearest, outline_count, random):
-    stretched = np.minimum(1, horn_stretch() - 1)[nearest[:outline_count]]
-    chipped = across.copy()
-    chipped[:outline_count] *= 1 - CHIP_SHARE * stretched * random.uniform(-1, 1, outline_count)
-    return chipped
-
-
-def bend_into_boomerang(points, outline_count, random):
-    spine = sampled_spine()
-    steps = np.gradient(arc_lengths(spine)) * horn_stretch()
-    bent_spine, bent_headings = boomerang_spine(steps, headings_along(spine))
-    nearest, across, along = spine_coordinates(points)
-    across = chip_horns(across, nearest, outline_count, random)
-    widening = BLADE_WIDENING + MIDDLE_WIDENING * middle_share(points)
-    sideways = left_normals(bent_headings)[nearest] * (across * widening)[:, None]
-    return bent_spine[nearest] + sideways + left_normals(bent_headings - np.pi / 2)[nearest] * along[:, None]
-
-
-def enclosing_circle(points):
-    center = points.mean(axis=0)
-    for iteration in range(1, CIRCLE_ITERATIONS):
-        farthest = points[np.argmax(np.hypot(*(points - center).T))]
-        center = center + (farthest - center) / (iteration + 1)
-    return center, np.hypot(*(points - center).T).max()
-
-
-def to_model_space(points):
-    center, radius = enclosing_circle(points)
-    return (points - center) * [1, -1] * SPIN_DIAMETER / (2 * radius)
+def shard_mesh(shard, random):
+    ground, along, across, heights = surface_grid(shard, random)
+    upper, lower = (surface(ground, heights, side, random) for side in (1, -1))
+    triangles, border = grid_triangles(*across.shape, random), rim(*across.shape)
+    walls = wall_faces(upper, lower, border)
+    faces = np.concatenate([upper[triangles], lower[triangles], walls])
+    rows = shard.texture_top - np.outer(TEXTURE_ACROSS, np.ones(across.shape[1])) * (shard.texture_top - shard.texture_bottom)
+    texture = np.stack([along, rows], axis=-1).reshape(-1, 2)
+    corners = np.concatenate([triangles, triangles, wall_corners(border)])
+    ridge = np.insert(ground[RIDGE_ROW], 1, 0, axis=1)
+    return faces, texture[corners], inside_points(faces, ridge, len(walls))
 
 
 def face_outward(corners, center):
@@ -244,48 +188,86 @@ def flat_shaded_obj(faces, texture_coordinates, center):
     return "\n".join(lines) + "\n"
 
 
-def blade_obj(points, triangles, heights, footprint, image_size):
-    texture = np.column_stack([points[:, 0] / image_size[0], 1 - points[:, 1] / image_size[1]])
-    sides = []
-    for side, side_heights in zip((1, -1), heights):
-        vertices = np.column_stack([footprint[:, 0], side * side_heights, footprint[:, 1]])
-        sides.append(vertices[triangles])
-    faces = np.vstack(sides)
-    above_or_below = faces.mean(axis=1) * [1, 0, 1]
-    return flat_shaded_obj(faces, np.vstack([texture[triangles]] * 2), above_or_below)
+def blade_obj(shards, random):
+    faces, texture, inside = (np.concatenate(parts) for parts in zip(*(shard_mesh(shard, random) for shard in shards)))
+    area = np.linalg.norm(np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0]), axis=1)
+    is_visible = area > SMALLEST_FACE_AREA
+    return flat_shaded_obj(faces[is_visible], texture[is_visible], inside[is_visible])
 
 
-def hitbox_obj(footprint):
-    corners = footprint[ConvexHull(footprint).vertices]
+def hitbox_obj(shard):
+    degrees = stations(shard.outer_edge, shard.inner_edge)
+    outline = np.concatenate([footprint(degrees, edge_radii(edge, degrees)) for edge in shard[:2]])
+    corners = outline[ConvexHull(outline).vertices]
     slab = np.vstack([np.insert(corners, 1, height, axis=1) for height in (-HITBOX_HALF_THICKNESS, HITBOX_HALF_THICKNESS)])
     faces = slab[ConvexHull(slab).simplices]
     return flat_shaded_obj(faces, np.zeros((len(faces), 3, 2)), slab.mean(axis=0))
 
 
-def frost_edges(colors, depth):
-    frost = np.exp(-depth / EDGE_FROST_PIXELS)[:, :, None] * EDGE_FROST_STRENGTH
-    return Image.fromarray((np.asarray(colors) * (1 - frost) + np.array(EDGE_FROST_COLOR) * frost).astype(np.uint8))
+def blade_mask(art):
+    labels, _ = ndimage.label(np.asarray(art)[:, :, 3] >= OPAQUE_ALPHA)
+    largest = np.argmax(np.bincount(labels.ravel())[1:]) + 1
+    return ndimage.binary_fill_holes(labels == largest)
 
 
-def ice_texture(art, mask, depth):
-    nearest = ndimage.distance_transform_edt(~mask, return_distances=False, return_indices=True)
+def arc_lengths(line):
+    return np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+
+
+def sampled_spine():
+    curve, _ = splprep(np.array(SPINE_PIXELS, dtype=float).T, s=0)
+    return np.column_stack(splev(np.linspace(0, 1, SPINE_SAMPLES), curve))
+
+
+def left_normals(headings):
+    return np.column_stack([-np.sin(headings), np.cos(headings)])
+
+
+def headings_along(line):
+    return np.unwrap(np.arctan2(*np.gradient(line, axis=0).T[::-1]))
+
+
+def art_positions(along, across, first_position, last_position, across_pixels):
+    spine = sampled_spine()
+    position = first_position + (last_position - first_position) * along
+    samples = np.clip(position * (SPINE_SAMPLES - 1), 0, SPINE_SAMPLES - 1).astype(int)
+    outer, inner = across_pixels
+    distance = outer + (inner - outer) * across
+    return spine[samples] + left_normals(headings_along(spine))[samples] * distance[..., None]
+
+
+def texture_strip(art_colors, rows, *placement):
+    across, along = np.meshgrid(np.linspace(0, 1, rows), np.linspace(0, 1, TEXTURE_SIZE), indexing="ij")
+    pixels = art_positions(along, across, *placement)
+    coordinates = [pixels[..., 1], pixels[..., 0]]
+    colors = np.dstack([ndimage.map_coordinates(art_colors[..., band], coordinates, order=1, mode="nearest") for band in range(3)])
+    edge = np.exp(-across / EDGE_FROST_SHARE) * EDGE_FROST_STRENGTH
+    crease = np.exp(-np.abs(across - TEXTURE_ACROSS[1]) / CREASE_FROST_SHARE) * CREASE_FROST_STRENGTH
+    frost = np.maximum(edge, crease)[..., None]
+    return colors * (1 - frost) + np.array(EDGE_FROST_COLOR) * frost
+
+
+def vivid_art():
+    art = Image.open(ART).convert("RGBA")
+    nearest = ndimage.distance_transform_edt(~blade_mask(art), return_distances=False, return_indices=True)
     colors = Image.fromarray(np.asarray(art)[:, :, :3][tuple(nearest)])
     vivid = ImageEnhance.Color(ImageEnhance.Contrast(colors).enhance(TEXTURE_CONTRAST)).enhance(TEXTURE_SATURATION)
-    return frost_edges(vivid, depth).resize((TEXTURE_SIZE, TEXTURE_SIZE), Image.LANCZOS)
+    return np.asarray(vivid, dtype=float)
+
+
+def ice_texture():
+    colors = vivid_art()
+    blade_rows = int(TEXTURE_SIZE * BLADE_TEXTURE_SHARE)
+    blade = texture_strip(colors, blade_rows, *BLADE_ART_POSITIONS, BLADE_ACROSS_PIXELS)
+    hook = texture_strip(colors, TEXTURE_SIZE - blade_rows, *HOOK_ART_POSITIONS, HOOK_ACROSS_PIXELS)
+    return Image.fromarray(np.concatenate([blade, hook]).clip(0, 255).astype(np.uint8))
 
 
 def build():
     random = np.random.default_rng(RANDOM_SEED)
-    art = Image.open(ART).convert("RGBA")
-    mask = blade_mask(art)
-    depth = ndimage.distance_transform_edt(mask)
-    outline = subdivide(simplify_loop(trace_outline(mask)))
-    points = np.vstack([outline, surface_points(depth, random)])
-    heights = [blade_heights(depth, points, len(outline), random) for _ in range(2)]
-    footprint = to_model_space(bend_into_boomerang(points, len(outline), random))
-    (HERE / "model.obj").write_text(blade_obj(points, triangulate(points, mask), heights, footprint, art.size))
-    (HERE / "hitbox.obj").write_text(hitbox_obj(footprint))
-    ice_texture(art, mask, depth).save(HERE / "texture.png", optimize=True)
+    (HERE / "model.obj").write_text(blade_obj([BLADE, HOOK], random))
+    (HERE / "hitbox.obj").write_text(hitbox_obj(BLADE))
+    ice_texture().save(HERE / "texture.png", optimize=True)
 
 
 if __name__ == "__main__":
