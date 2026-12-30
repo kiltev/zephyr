@@ -45,6 +45,7 @@ local PALE_ICE = { 0.8, 0.95, 1 }
 
 local restingHeight = nil
 local nextScanTime = 0
+local nextSettleTime = 0
 local turn = { remaining = 0, speed = 0 }
 local landing = nil
 local carriedHex = nil
@@ -226,9 +227,16 @@ local function spinInPlace()
   startLanding(self.getRotation().y)
 end
 
-local function settleWhenLoaded()
-  self.getComponent("MeshCollider").set("isTrigger", true)
-  if not self.held_by_color then releaseFog(RESTING_FOG) end
+local function passThroughObjects()
+  local collider = self.getComponent("MeshCollider")
+  if collider and not collider.get("isTrigger") then collider.set("isTrigger", true) end
+end
+
+local function keepSettled()
+  if Time.time < nextSettleTime then return end
+  nextSettleTime = Time.time + SCAN_SECONDS
+  passThroughObjects()
+  if not landing then releaseFog(RESTING_FOG) end
 end
 
 local function hexUnder(position)
@@ -271,15 +279,12 @@ local function centerOnPointer()
   self.held_position_offset = { 0, self.held_position_offset.y, 0 }
 end
 
-local function hasLoaded()
-  return not self.spawning and not self.loading_custom
-end
-
 function onUpdate()
   if self.held_by_color then
     if carriedHex then animateCarry() end
     return
   end
+  keepSettled()
   if self.getLock() or self.isSmoothMoving() then return end
   hover()
   if landing then animateLanding() end
@@ -300,6 +305,5 @@ end
 
 function onLoad()
   self.use_gravity = false
-  Wait.condition(settleWhenLoaded, hasLoaded)
   self.addContextMenuItem("Frost spin", spinInPlace)
 end
